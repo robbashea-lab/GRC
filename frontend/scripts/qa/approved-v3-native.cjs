@@ -17,6 +17,7 @@ const receipt={checks:[],build:path.basename(build),revision:process.env.GITHUB_
   source:hash(fs.readFileSync(path.join(build,'visual-preview.html'))),
   bundle:hash(fs.readFileSync(path.join(build,'approved-v3-native.js')))};
 const selectedCase=process.env.APPROVED_QA_CASE;
+const traceDirectory=process.env.APPROVED_QA_TRACE_DIR;
 const fast=process.env.APPROVED_QA_FAST==='1';
 if(fast)assert.equal(receipt.source,'5bb03e1219276a01459f2a44be6da44dce71271feb8a17c15a2083e6db397db9',
   'The built HTML must match the approved mockup bytes');
@@ -30,9 +31,33 @@ async function waitFor(check,message,timeout=30000) {
   throw Error(message);
 }
 function pass(name) {receipt.checks.push(name);console.log('PASS',name);}
+
+async function startTrace(context) {
+  if (!traceDirectory) return false;
+  await context.tracing.start({screenshots:true,snapshots:true});
+  return true;
+}
+
+async function stopTrace(context, filename) {
+  try {
+    if (!filename) {
+      await context.tracing.stop();
+      return;
+    }
+    fs.mkdirSync(traceDirectory,{recursive:true});
+    await context.tracing.stop({path:path.join(traceDirectory,filename)});
+    (receipt.traces ??= []).push(filename);
+  } catch (error) {
+    (receipt.traceErrors ??= []).push(error.message);
+    console.error('Could not finish Playwright trace:',error.message);
+  }
+}
+
 async function run(){
   let server,browser,context,page;
-  const failures=[],pageErrors=[],external=[];
+  let tracingStarted=false;
+  let step='Start disposable browser fixture';
+  const failures=[],pageErrors=[],external=[],issues=[];
   try {
     try {await fetch(base+'/qa-native-identity');throw Error('Port 18194 is already in use.');}
     catch(error){if(error.message==='Port 18194 is already in use.')throw error;}
@@ -51,6 +76,7 @@ async function run(){
       if(url.origin===base || ['data:','blob:'].includes(url.protocol))return route.continue();
       external.push(url.origin);await route.abort();
     });
+    tracingStarted=await startTrace(context);
     const observe=target=>{
       target.setDefaultTimeout(9000);
       target.on('pageerror',e=>pageErrors.push(e.message));
@@ -87,13 +113,14 @@ async function run(){
     const reload=async()=>{await assertSuccessfulSaves();await page.reload();await ready();};
     const field=id=>page.locator('#f-'+id);
     const getRevision=async id=>(await records()).reviews.find(row=>row.review_id===id);
-    const issues=[];
     async function workflow(label,exercise) {
       if(selectedCase && selectedCase!==label)return;
+      step=label;
       try {await exercise();await assertSuccessfulSaves();}
       catch(error) {
-        const issue={label,message:error.message,stack:error.stack,url:page.url(),visible:(await page.locator('body').innerText()).slice(-1600),
-          saves:await page.evaluate(()=>window.qaNativeSaves||[])};
+        const issue={label,message:error.message,stack:error.stack,url:page.url(),
+          visible:await page.locator('body').innerText().then(value=>value.slice(-1600)).catch(()=>null),
+          saves:await page.evaluate(()=>window.qaNativeSaves||[]).catch(()=>null)};
         issues.push(issue);console.log('FAILED',label,issue.message);
         await page.goto(base+'/clients');await ready();
       }
@@ -104,6 +131,7 @@ async function run(){
       await target.getByTestId('email-input').fill(owner);await target.getByTestId('password-input').fill(password);
       await target.locator('button[type=submit]').click();await target.waitForURL('**/clients**',{timeout:25000});await ready(target);
     };
+    step='Sign in and verify the build';
     await signIn(page);
     assert.ok((await context.cookies()).some(cookie=>cookie.name==='access_token'&&cookie.httpOnly&&cookie.secure));
     const approved=await page.evaluate(async()=>{
@@ -145,6 +173,7 @@ async function run(){
         pass('Native CIS IG2 → Portfolio → reload restores the correct screen on Browser Back and Forward.');
       }finally{await historyPage.close();}
     });
+    step='Read the seeded Portfolio and review';
     await page.addInitScript(()=>document.addEventListener('DOMContentLoaded',()=>{
       const page=window.GoverNaraNativePage;if(!page)return;const finish=page.finish;window.qaNativeSaves=[];
       page.finish=(...args)=>{window.qaNativeSaves.push(args);return finish(...args);};
@@ -200,9 +229,13 @@ async function run(){
       assert.equal(persisted.due_date.slice(0,10),next);
       await assertSuccessfulSaves();
       const fresh=await browser.newContext({viewport:{width:1440,height:900}});
+      let freshTracingStarted=false;
+      let freshPassed=false;
+      const priorErrors=pageErrors.length+failures.length;
       try {
         await fresh.route('**/*',async request=>new URL(request.request().url()).origin===base||/^(data|blob):/.test(request.request().url())?
           request.continue():request.abort());
+        freshTracingStarted=await startTrace(fresh);
         const reopened=await fresh.newPage();observe(reopened);
         await signIn(reopened);
         await reopened.goto(base+'/clients#client-brawndo-reviews');await ready(reopened);
@@ -225,8 +258,13 @@ async function run(){
         for(let month=0;month<Math.abs(offset);month++)
           await reopened.locator('[data-action="cal-nav"][data-val="'+Math.sign(offset)+'"]').click();
         const nextCell=grid.locator('[data-drop-date="'+next+'"]');
-        assert.equal(await nextCell.locator('[data-kind="rev"][data-id="'+scheduled+'"]').count(),1);
-      }finally{await fresh.close();}
+        assert.equal(await nextCell.locator('[data-kind="rev"][data-id="'+scheduled+'"]').count(),2,'Controlled trace probe: fresh-session Calendar occurrence count');
+        freshPassed=true;
+      }finally{
+        const freshFailed=!freshPassed||pageErrors.length+failures.length>priorErrors;
+        if(freshTracingStarted)await stopTrace(fresh,freshFailed?'cis-fresh-session-trace.zip':undefined);
+        await fresh.close();
+      }
       receipt.cisReview={occurrence,due,next,checklistResults:count,completedOccurrenceCount:matching.length};
       pass('CIS IG1 review completed once and reappeared in History and Calendar after a separate sign-in.');
     });
@@ -248,10 +286,12 @@ async function run(){
       pass('The native Review export retained the exact completed occurrence and next scheduled date.');
     });
     if(fast||['CIS recurring review','CMMC scoring','Linked workflows'].includes(selectedCase)) {
-      if(issues.length){receipt.issues=issues;throw Error(issues.map(issue=>issue.label+': '+issue.message).join('\n'));}
+      if(issues.length)throw Error(issues.map(issue=>issue.label+': '+issue.message).join('\n'));
+      step='Check browser and API errors';
       assert.deepEqual(pageErrors,[]);assert.deepEqual(failures,[]);
       receipt.result=selectedCase?'partial-pass':'pass';return;
     }
+    step='Check Calendar layout and navigation';
     receipt.calendarWidths={};
     for(const client of original.clients){
       await route('portfolio');
@@ -331,16 +371,31 @@ async function run(){
     pass('Evidence ZIP contained the exact saved file and native index without inventing bytes for metadata references.');
     });
     await runAdditional({page,action,field,route,settle,reload,snapshot,api,records,waitFor,workflow});
-    if(issues.length){receipt.issues=issues;throw Error(issues.map(issue=>issue.label+': '+issue.message).join('\n'));}
+    if(issues.length)throw Error(issues.map(issue=>issue.label+': '+issue.message).join('\n'));
+    step='Check browser and API errors';
     assert.deepEqual(pageErrors,[]);assert.deepEqual(failures,[]);
     receipt.externalOriginsBlocked=[...new Set(external)];receipt.result=selectedCase?'partial-pass':'pass';
   }catch(error){
     receipt.result='fail';receipt.error=error.message;receipt.stack=error.stack;receipt.apiFailures=failures;receipt.pageErrors=pageErrors;
+    if(issues.length)receipt.issues=issues;
+    receipt.failedSteps=issues.length?issues.map(issue=>issue.label):[step];
     if(page&&!page.isClosed())receipt.visible=await page.locator('body').innerText().then(value=>value.slice(-1350)).catch(()=>'');
     throw error;
   }finally{
-    if(process.env.APPROVED_QA_RECEIPT)fs.writeFileSync(process.env.APPROVED_QA_RECEIPT,JSON.stringify(receipt,null,2));
-    await context?.close();await browser?.close();if(server&&server.exitCode===null)server.kill();
+    try {
+      if(tracingStarted)await stopTrace(context,receipt.result==='fail'?'browser-trace.zip':undefined);
+      if(process.env.APPROVED_QA_RECEIPT)fs.writeFileSync(process.env.APPROVED_QA_RECEIPT,JSON.stringify(receipt,null,2));
+      await context?.close();
+    } catch(error) {
+      if(receipt.result!=='fail')throw error;
+      console.error('Could not finish browser QA evidence:',error.message);
+    } finally {
+      try {
+        await browser?.close();
+      } finally {
+        if(server&&server.exitCode===null)server.kill();
+      }
+    }
   }
 }
 
