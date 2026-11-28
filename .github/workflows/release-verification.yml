@@ -93,12 +93,44 @@ jobs:
         env:
           APPROVED_QA_FAST: '1'
           APPROVED_QA_RECEIPT: ${{ runner.temp }}/governara-browser-receipt/result.json
+          APPROVED_QA_TRACE_DIR: ${{ runner.temp }}/governara-browser-receipt
           NODE_PATH: ${{ runner.temp }}/governara-browser-tools/node_modules
         run: |
           node scripts/qa/approved-v3-native.cjs 2>&1 | tee "$RUNNER_TEMP/governara-browser-receipt/browser.log"
           node -e 'const result = require(process.env.APPROVED_QA_RECEIPT);
             if (result.result !== "pass" || result.revision !== process.env.GITHUB_SHA ||
                 !result.cisReview || !result.cmmc || !result.linked || !result.reviewReport) process.exit(1)'
+      - name: Verify the controlled failure traces
+        if: ${{ failure() }}
+        env:
+          RECEIPT_DIR: ${{ runner.temp }}/governara-browser-receipt
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import pathlib
+          import zipfile
+
+          directory = pathlib.Path(os.environ["RECEIPT_DIR"])
+          result = json.loads((directory / "result.json").read_text())
+          assert result["result"] == "fail", result
+          assert result["revision"] == os.environ["GITHUB_SHA"], result["revision"]
+          assert result["failedSteps"] == ["CIS recurring review"], result["failedSteps"]
+          assert "Controlled trace probe: fresh-session Calendar occurrence count" in result["error"], result["error"]
+          assert not result.get("traceErrors"), result.get("traceErrors")
+          expected = {"browser-trace.zip", "cis-fresh-session-trace.zip"}
+          assert set(result["traces"]) == expected, result["traces"]
+          for filename in sorted(expected):
+              path = directory / filename
+              with zipfile.ZipFile(path) as archive:
+                  assert archive.testzip() is None, filename
+                  traces = [name for name in archive.namelist() if name.endswith(".trace")]
+                  assert traces and any(archive.getinfo(name).file_size > 0 for name in traces), filename
+                  if filename == "cis-fresh-session-trace.zip":
+                      assert any(b"client-brawndo-calendar" in archive.read(name) for name in traces)
+              print(f"Verified {filename}: {path.stat().st_size} bytes")
+          print("Verified original failure, step label, and tested commit " + result["revision"])
+          PY
       - name: Preserve authenticated browser evidence
         if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
