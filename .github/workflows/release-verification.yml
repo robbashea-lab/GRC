@@ -93,6 +93,7 @@ jobs:
         env:
           APPROVED_QA_FAST: '1'
           APPROVED_QA_RECEIPT: ${{ runner.temp }}/governara-browser-receipt/result.json
+          APPROVED_QA_TRACE_DIR: ${{ runner.temp }}/governara-browser-receipt
           NODE_PATH: ${{ runner.temp }}/governara-browser-tools/node_modules
         run: |
           node scripts/qa/approved-v3-native.cjs 2>&1 | tee "$RUNNER_TEMP/governara-browser-receipt/browser.log"
