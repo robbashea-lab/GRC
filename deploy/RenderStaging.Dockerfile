@@ -16,6 +16,7 @@ WORKDIR /app/backend
 COPY backend/requirements-runtime.txt ./
 RUN python -m pip install --no-cache-dir --only-binary=:all: --upgrade pip==26.3 && python -m pip install --no-cache-dir -r requirements-runtime.txt
 COPY backend/*.py ./
+COPY backend/approved-v3-signed-in.html ./
 COPY backend/fonts ./fonts
 COPY backend/common_passwords.txt ./
 COPY backend/routes ./routes

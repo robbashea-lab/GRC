@@ -191,15 +191,50 @@ export function overlayCmmcWorkbook(state,packet,ctx){
   if(Object.keys(draft).length)(program.cmmcSsp||={})[program.level]=draft;
   else if(program.cmmcSsp)delete program.cmmcSsp[program.level];
   if(Object.keys(workspace).length)program.cmmcWorkspace=workspace;else delete program.cmmcWorkspace;
+  program.nativeCmmcAssessmentRows=model.rows.map(row=>({
+    id:row.id,state:row.state,status:row.status,verification:row.verification,
+    weight:row.weight,deduction:row.deduction,deductionMin:row.deductionMin,deductionMax:row.deductionMax,
+    withheld:row.weight===null ? null : row.deductionMax-row.deductionMin,
+    eligibility:row.eligibility,reason:row.reason,assessedVersion:row.assessedVersion,
+  }));
+  program.nativeCmmcConditional=model.conditional;
   program.nativeCmmcReadiness={...model.score,deducted:model.score.knownDeduction+model.score.withheld,unresolvedDeduction:model.score.withheld,
     possibleDeduction:model.score.knownDeduction+model.score.withheld};
   return state;
 }
 
-export async function downloadApprovedCmmc({clientId,level,kind,api,isCurrent=()=>true}){
-  if(!['ssp','poam','sprs'].includes(kind)||!isCurrent())throw Error('Reopen the current CMMC download.');
+function workbookSource(packet) {
+  const {client,data,records}=packet;
+  return {client,data,records};
+}
+
+export async function downloadApprovedCmmc({
+  clientId,level,kind,format,api,isCurrent=()=>true,currentPacket,renderWorkbook,renderSspPdf,
+}){
+  if(!['ssp','poam','sprs','workbook'].includes(kind)||!isCurrent())throw Error('Reopen the current CMMC download.');
+  if(format!==undefined && (kind!=='ssp' || !['pdf','docx'].includes(format)))throw Error('Choose a supported SSP download format.');
+  const pdf=kind==='ssp' && format==='pdf';
+  const usesApprovedTemplate=kind==='workbook' || pdf;
+  const renderTemplate=pdf ? renderSspPdf : renderWorkbook;
+  if(usesApprovedTemplate){
+    if((kind==='workbook' && level!==2) || typeof renderTemplate!=='function'){
+      throw Error('Reopen the saved CMMC workspace to download this document.');
+    }
+    checkPacket(currentPacket,clientId,level);
+  }
   const {data:packet}=await api.post(endpoint+'/export',{client_id:clientId,level,kind,request_id:recordUuid()});
   checkPacket(packet,clientId,level);
   if(!isCurrent())throw Error('The selected CMMC client changed before downloading.');
-  return downloadCmmcExport(kind,buildCmmcWorkspace(packet.data,packet.records,packet.client),isCurrent);
+  const model=buildCmmcWorkspace(packet.data,packet.records,packet.client);
+  if(usesApprovedTemplate){
+    // The approved renderer uses the workspace projection. It may only export
+    // when the audited readback still matches the saved data behind that view.
+    if(!equal(workbookSource(currentPacket),workbookSource(packet))){
+      throw Error('Saved CMMC records changed. Reload the workspace before downloading.');
+    }
+    const filename=renderTemplate(model);
+    if(typeof filename!=='string' || !filename.endsWith(pdf?'.pdf':'.xlsx'))throw Error('The CMMC file could not be prepared.');
+    return filename;
+  }
+  return downloadCmmcExport(kind,model,isCurrent);
 }

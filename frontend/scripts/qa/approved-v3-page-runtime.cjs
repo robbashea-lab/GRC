@@ -9,11 +9,15 @@ const {JSDOM, VirtualConsole} = require('jsdom');
 const html = fs.readFileSync(0,'utf8');
 const demoKey = 'governara.audit-report-preview.v1';
 const storageCalls = [];
+function browserFeatures(window) {
+  window.scrollTo=()=>{};
+  window.matchMedia=query=>({media:query,matches:false,addEventListener(){},removeEventListener(){}});
+}
 const dom = new JSDOM(html,{
   url:'https://governara.example.test/clients#client-brawndo-policies',
   runScripts:'dangerously',virtualConsole:new VirtualConsole(),
   beforeParse(window){
-    window.scrollTo=()=>{};
+    browserFeatures(window);
     window.localStorage.setItem(demoKey,'retained offline work');
     window.localStorage.setItem('governara.appearance.v2',JSON.stringify({theme:'teal',mode:'dark'}));
     for(const method of ['getItem','setItem','removeItem']){
@@ -80,12 +84,19 @@ async function check(){
   // Source governance authorization must choose the signed-in ID even when a
   // reference executive and an actual administrator have the same display name.
   const policy=state.programs.brawndo.pols[0],delta='Verified supporting policy during the review.';
-  click('pol-approve',policy.wfId);
-  field('f-why').value=delta;click('dlg-run');
-  assert.match(field('fdlg-err').textContent,/permission/i);
-  assert.equal(field('dlg-scrim').hidden,false);
+  click('pol-approve',policy.name);
+  assert.match(field('toast').textContent,/permission/i);
+  assert.equal(field('dlg-scrim').hidden,true);
   assert.ok(!captured.some(c=>c.name==='savePolicyApproval'));
   page.actor({...actual,role:'super_admin'},['brawndo']);
+  const completePolicyForm=()=>{
+    click('pol-approve',policy.name);
+    const approver=field('f-policyApprover');
+    assert.ok(approver.options[1]?.value,'The source shows an eligible client contact');
+    approver.value=approver.options[1].value;
+    field('f-policyWhy').value=delta;
+  };
+  completePolicyForm();
   click('dlg-run');
   assert.equal(pending,true);
   assert.equal(field('dlg-scrim').hidden,false);
@@ -95,11 +106,11 @@ async function check(){
   page.apply(state);page.actor({...actual,role:'super_admin'},['brawndo']);
   page.finish(false,'The policy changed. Review the saved record.');
   assert.equal(field('dlg-scrim').hidden,false);
-  assert.equal(field('f-why').value,delta);
+  assert.equal(field('f-policyWhy').value,delta);
   pending=false;
   click('dlg-close');
-  click('pol-approve',policy.wfId);
-  field('f-why').value=delta;click('dlg-run');
+  completePolicyForm();
+  click('dlg-run');
   assert.equal(pending,true);
   page.finish(true,'Policy approved.');pending=false;
   assert.equal(field('dlg-scrim').hidden,true);
@@ -115,8 +126,12 @@ async function check(){
 
 const open = href => new JSDOM(html, {
   url: 'https://governara.example.test' + href, runScripts: 'dangerously', virtualConsole: new VirtualConsole(),
-  beforeParse(browser) { browser.scrollTo = () => {}; },
+  beforeParse:browserFeatures,
 });
+
+async function routeSettled(browser, check) {
+  for(let attempt=0;attempt<25&&!check();attempt++)await new Promise(resolve=>browser.setTimeout(resolve,20));
+}
 
 async function checkPortfolioEntry() {
   const portfolio = open('/clients');
@@ -152,7 +167,7 @@ async function checkFrameworkNavigation() {
     const link = browser.document.querySelector('#side-client a[data-val="cmmc"]');
     assert.ok(link, 'The multi-framework client renders its CMMC Level 2 link');
     link.click();
-    await new Promise(resolve => browser.setTimeout(resolve, 20));
+    await routeSettled(browser,()=>page.context().program==='cmmc');
     assert.equal(page.context().program, 'cmmc');
 
     reopened = open(browser.location.pathname + browser.location.hash);

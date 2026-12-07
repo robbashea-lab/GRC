@@ -393,8 +393,19 @@ export async function applyWorkChanges({before,after,records,clientId,sourceId,a
       remember('reviews',item.id,await request('patch',entityPath('reviews',row.review_id),['edit',item.id,prev.revision,patch],()=>patch));
     }
     if(started) {
+      const priorReview=must('reviews',item);
+      const checklist=after.checklists?.[[sourceId,item.id,item.occurrenceId].join('|')];
       const saved=await request('post',entityPath('reviews',row.review_id)+'/start',['start',item.id,occurrence],()=>({occurrence_id:occurrence}));
-      remember('reviews',item.id,saved.review || saved);
+      const startedReview=remember('reviews',item.id,saved.review || saved);
+      const expected=reviewSetupVersions.has(row.review_id)?reviewSetupVersions.get(row.review_id):checklist?.nativeGuideRevision ?? null;
+      // The first result can start the same occurrence. Accept that new stamp
+      // only when the saved checklist data still matches the opened revision.
+      if(checklist?.nativeContractToken && expected===(priorReview.updated_at ?? null) &&
+        startedReview.current_occurrence_id===occurrence &&
+        same(priorReview.r4_current_checklist ?? null,startedReview.r4_current_checklist ?? null) &&
+        Object.hasOwn(startedReview,'updated_at')) {
+        reviewSetupVersions.set(row.review_id,startedReview.updated_at ?? null);
+      }
     }
   }
   for(const item of currentTasks) {

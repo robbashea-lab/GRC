@@ -76,7 +76,7 @@ jobs:
             printf 'Candidate commit: %s\n' "$CANDIDATE_SHA"
             printf 'Tested commit: %s\n' "$(git rev-parse HEAD)"
             printf 'Tested tree: %s\n' "$(git rev-parse 'HEAD^{tree}')"
-            sha256sum public/visual-preview.html ../deploy/cloudflare/dist/{visual-preview.html,approved-v3-native.js}
+            sha256sum ../backend/approved-v3-signed-in.html public/visual-preview.html ../deploy/cloudflare/dist/{visual-preview.html,approved-v3-native.js}
           } > "$RUNNER_TEMP/governara-browser-receipt/provenance.txt"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           cmp public/visual-preview.html ../deploy/cloudflare/dist/visual-preview.html
@@ -99,7 +99,8 @@ jobs:
           node scripts/qa/approved-v3-native.cjs 2>&1 | tee "$RUNNER_TEMP/governara-browser-receipt/browser.log"
           node -e 'const result = require(process.env.APPROVED_QA_RECEIPT);
             if (result.result !== "pass" || result.revision !== process.env.GITHUB_SHA ||
-                !result.cisReview || !result.cmmc || !result.linked || !result.reviewReport || !result.followUp) process.exit(1)'
+                !result.signedInVisuals || !result.cisReview || !result.cmmc || !result.linked ||
+                !result.reviewReport || !result.followUp) process.exit(1)'
       - name: Preserve authenticated browser evidence
         if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

@@ -41,7 +41,7 @@ class ExportRequest(BaseModel):
     model_config = ConfigDict(extra='forbid',strict=True)
     client_id: str = Field(min_length=1,max_length=160)
     level: int = Field(ge=1,le=2)
-    kind: Literal['ssp','sprs','poam']
+    kind: Literal['ssp','sprs','poam','workbook']
     request_id: str = Field(pattern=r'^[A-Za-z0-9_-]{16,128}$')
 
 

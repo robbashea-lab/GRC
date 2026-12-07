@@ -1,19 +1,14 @@
 """Native storage hooks for the approved document's existing controls."""
 import hashlib
 
-from approved_v3 import SOURCE_SHA256
-from approved_v3_poam_presentation import apply_poam_presentation
+from approved_v3_presentation import SIGNED_IN_SOURCE_SHA256
 
 
 NATIVE_ROUTING = (
-    (b'var h = (location.hash||"").replace("#","");',
-     b'var h = resolveSavedFrameworkRoute();'),
-    (b'var currentHash = "#client-" + context.client.id + "-item-" + context.item.id;',
-     b'var currentHash = savedFrameworkHash(context.client, "item-" + context.item.id);'),
+    (b'if (MWF.guardRoute()) return;\n  var [h,query]',
+     b'if (MWF.guardRoute()) return;\n  resolveSavedFrameworkRoute();\n  var [h,query]'),
     (b'window.addEventListener("hashchange", route);',
      b'window.addEventListener("hashchange", function(){route();});'),
-    (b"""'<a class="why-req" href="#client-'+c.id+'-item-'+esc(id)+'">""",
-     b"""'<a class="why-req" href="'+esc(savedFrameworkHash(c,'item-'+id))+'">"""),
     (b'location.hash = "portfolio";',
      b'history.replaceState(history.state, "", "#portfolio");'),
 )
@@ -64,6 +59,15 @@ function resolveSavedFrameworkRoute(){
   if(canonical!==location.hash)history.replaceState(history.state,'',canonical);
   return 'client-'+client.id+'-'+sub;
 }
+function matchingAssessmentSetup(client,item){
+  var kind=regFor(client).kind;
+  return v34SetupEntries(client).filter(function(candidate){
+    var activity=candidate.nativeActivity;
+    return activity?.provider_relevant&&!activity.internal&&!candidate.rem&&
+      (activity.assessment_bindings?.some(binding=>binding.k===kind&&binding.id===item.id)||
+        activity.source_mappings?.some(mapping=>mapping.explicit&&mapping.k===kind&&mapping.supportIds?.includes(item.id)));
+  });
+}
 window.GoverNaraNativePage=(function(){
   var callbacks=null, importing=false, editing=false;
   var renderSavedAssessment=renderItem;
@@ -77,12 +81,7 @@ window.GoverNaraNativePage=(function(){
     var writable=true;
     try { CONNECTED.assertWritable(client.id); } catch(error) { writable=false; }
     var linked=itemLinked(client,item),kind=regFor(client).kind;
-    var setup=writable ? v34SetupEntries(client).filter(function(candidate){
-      var activity=candidate.nativeActivity;
-      return activity?.provider_relevant&&!activity.internal&&!candidate.rem&&
-        (activity.assessment_bindings?.some(binding=>binding.k===kind&&binding.id===item.id)||
-          activity.source_mappings?.some(mapping=>mapping.explicit&&mapping.k===kind&&mapping.supportIds?.includes(item.id)));
-    }) : [];
+    var setup=writable?matchingAssessmentSetup(client,item):[];
     var policyKeys=new Set(callbacks.followUpPolicyKeys(client.id,kind,item.id));
     var policies=buildPgm(client.id).pols;
     var linkedPolicies=policies.filter(policy=>policyKeys.has(String(policy.wfId))).map(policy=>({
@@ -460,12 +459,18 @@ window.GoverNaraNativePage=(function(){
   };
   // Use the controls and selected scope from the approved Reports page. The
   // signed-in download adapter resolves their contents against saved records.
-  approvedReportsOpenDetails=function(client){
+  if(typeof approvedReportsOpenDetails==='function')approvedReportsOpenDetails=function(client){
     var context=approvedReportsContext(client);
     return approvedReportsDownload('details',context.client,context.state);
   };
-  approvedReportsDownload=async function(kind,config,state,index){
+  approvedReportsDownload=async function(kind,config,state,index,format){
     if(!callbacks?.downloadReport){originalToast('Wait for the saved workspace to load.');return null;}
+    var file=config.singles?.[index]?.file;
+    var savedFormat={exec:'pdf',prep:'csv',zip:'zip',single:file?.split('.').pop()?.toLowerCase()}[kind];
+    if(format&&savedFormat&&format!==savedFormat){
+      originalToast('Choose '+savedFormat.toUpperCase()+' to download this report from saved staging records.');
+      return null;
+    }
     var cid=config.workspaceClientId,program=config.workspaceKey;
     var ui=approvedReportsUI.get(cid),tab=ui?.tab,selected=ui?.active;
     function choices(){return JSON.stringify([state.periodStart,state.periodEnd,state.opts,state.auditor,state.exec,state.dec,state.checkDec]);}
@@ -493,10 +498,29 @@ window.GoverNaraNativePage=(function(){
   };
   cmmcWorkspace=function(client,program){
     var context=sourceCmmcWorkspace(client,program);
-    if(program.nativeCmmcReadiness){context.score=program.nativeCmmcReadiness;context.model.readiness=context.score;}
+    if(program.nativeCmmcReadiness){
+      context.score=program.nativeCmmcReadiness;
+      context.model.readiness=context.score;
+    }
+    if(program.nativeCmmcConditional)context.model.conditional=program.nativeCmmcConditional;
+    if(program.nativeCmmcAssessmentRows){
+      var assessed=new Map(program.nativeCmmcAssessmentRows.map(row=>[row.id,row]));
+      context.model.rows=context.model.rows.map(function(row){
+        var saved=assessed.get(row.id);
+        if(!saved)return row;
+        var verified=saved.state==='implemented'&&saved.verification==='verified';
+        return {...row,state:saved.state,weight:saved.weight,deduction:saved.deduction,
+          deductionMin:saved.deductionMin,deductionMax:saved.deductionMax,withheld:saved.withheld,
+          poam:saved.eligibility,reviewReason:saved.reason?row.reviewReason:'',
+          pendingRemediation:false,awaitingVerification:!verified&&(row.awaitingVerification||
+            (saved.state==='gap'&&context.data.poamEntries?.[row.id]?.status==='Closed'))};
+      });
+      context.model.gaps=context.model.rows.filter(row=>row.state==='gap');
+      context.model.needsReview=context.model.rows.filter(row=>row.reviewReason);
+    }
     return context;
   };
-  cmmcSampleDocumentLinks=function(){return false;};
+  if(typeof cmmcSampleDocumentLinks==='function')cmmcSampleDocumentLinks=function(){return false;};
   var availableOwners=new Map();
   var sourceOwnerOptions=ownerOptions;
   ownerOptions=function(cid){
@@ -801,6 +825,16 @@ window.GoverNaraNativePage=(function(){
           return result;
         };
       });
+    if(typeof CONNECTED.savePolicyDetails==='function'){
+      var savePolicyDetails=CONNECTED.savePolicyDetails;
+      CONNECTED.savePolicyDetails=function(clientId,policyId,values){
+        var result=savePolicyDetails.apply(CONNECTED,arguments);
+        if(!importing&&callbacks&&result.decisionChanged)callbacks.command('savePolicyApproval',[
+          clientId,policyId,{decision:result.policy.st,reason:values.approvalReason}
+        ]);
+        return result;
+      };
+    }
   }
   connectedPersist=function(){
     if(!callbacks)return false;
@@ -837,12 +871,41 @@ window.GoverNaraNativePage=(function(){
     };
     return originalForm.apply(this,args);
   };
+  function savedCmmcExportScope(sourceId,level,score){
+    var client=S.clientId===sourceId&&byId(sourceId),program=client&&cmmcWorkspaceProgram(client);
+    if(!installed||busy()||!program||client.activeProg!=='cmmc'||Number(program.level)!==Number(level))
+      throw Error('Reopen the current saved CMMC program before downloading.');
+    var saved=program.nativeCmmcReadiness;
+    if(!saved||saved.value!==score.value||saved.knownDeduction!==score.knownDeduction||saved.maximum!==score.maximum)
+      throw Error('Saved CMMC scoring changed. Reload the workspace before downloading.');
+    return {client:client,program:program};
+  }
   return {
     clock:function(){refreshClock();return TODAY.getFullYear()+'-'+String(TODAY.getMonth()+1).padStart(2,'0')+'-'+String(TODAY.getDate()).padStart(2,'0');},
     prepareClient:prepareClient,
     setReviewGuide:prepareGuide,
     snapshot:function(){return connectedClone(connectedState());},
     context:function(){var c=byId(S.clientId);return {sourceId:S.clientId,program:c&&c.activeProg};},
+    downloadCmmcWorkbook:function(sourceId,level,score){
+      if(Number(level)!==2)
+        throw Error('Reopen the current saved CMMC Level 2 workbook before downloading.');
+      var scope=savedCmmcExportScope(sourceId,level,score),client=scope.client,program=scope.program;
+      var context=cmmcWorkspace(client,program);
+      var filename=client.id+'-cmmc-level-2-assessment-and-remediation-workbook.xlsx';
+      fileDownload(filename,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        cmmcCombinedWorkbookFile(client,context,cmmcPoamWorkbook(context)));
+      return filename;
+    },
+    downloadCmmcSspPdf:function(sourceId,level,score){
+      var scope=savedCmmcExportScope(sourceId,level,score),client=scope.client,program=scope.program;
+      var filename=client.id+'-cmmc-level-'+Number(level)+'-ssp.pdf';
+      var content=Number(level)===1?cmmcSspLevelOnePdf(client,program):buildSspPdf({
+        data:cmmcSspData(client,program),generatedAt:new Date(),clientName:client.name,
+        statusAsOf:internalReportWorkspaceDay(client),clientLogo:INTERNAL_REPORT_LOGOS[client.id]
+      });
+      fileDownload(filename,'application/pdf',content);
+      return filename;
+    },
     configure:function(options){callbacks=options;bindCommands();},
     audit:function(entries,activity){
       AUDIT=connectedClone(entries);ACTLOG=scopedActivity(connectedClone(activity));
@@ -937,26 +1000,124 @@ window.GoverNaraNativePage=(function(){
 """
 
 
+NATIVE_PRESENTATION_ACTIONS = r"""
+// The storyboard controls stay visible. Simulated formal decisions must
+// never be written as native validation, submission, or notification.
+var previewOnlyActions=new Set([
+  'cmmc-formal-assess','cmmc-formal-closeout','cmmc-lifecycle-owner',
+  'cmmc-lifecycle-affirm','cmmc-incident-new','cmmc-incident-reassign',
+  'cmmc-incident-report','cmmc-incident-handoff','cmmc-ssp-finding','cmmc-corrective-verify',
+  'iso-audit-activate','iso-audit-close-quarter','iso-audit-create-corrective-action',
+  'iso-audit-schedule-review','iso-management-draft-save','iso-management-complete','iso-management-add-action'
+]);
+var previewWriteMessage='This prototype workflow can be reviewed here. Its simulated records do not save in staging.';
+document.addEventListener('click',function(event){
+  var action=event.target.closest?.('[data-action]')?.dataset.action;
+  if(!previewOnlyActions.has(action))return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  toast(action==='cmmc-corrective-verify'
+    ? 'Record independent validation in the saved Finding and update the linked assessment before closeout.'
+    : previewWriteMessage);
+},true);
+"""
+
+
+def replace_once(document, original, replacement):
+    if document.count(original) != 1:
+        raise ValueError('The approved signed-in document changed at ' + original[:80].decode())
+    return document.replace(original, replacement, 1)
+
+
 def native_document(source):
+    if hashlib.sha256(source).hexdigest() != SIGNED_IN_SOURCE_SHA256:
+        raise ValueError('The native integration must use the approved signed-in source document')
     normalized = source.replace(b'\r\n', b'\n')
-    if hashlib.sha256(normalized).hexdigest() != SOURCE_SHA256:
-        raise ValueError('The native integration must use the approved source document')
-    normalized = apply_poam_presentation(normalized)
-    initialization = b'contentInitialize();\nconnectedInitialize();'
-    if normalized.count(initialization) != 1:
-        raise ValueError('The approved source initialization changed')
-    # The public Demo still owns its own browser storage. A signed-in workspace
-    # must never restore or write that store, even during initial rendering.
-    normalized = normalized.replace(initialization,
-        b'connectedRestore=function(){};connectedPersist=function(){return true;};window.GoverNaraPrototypePersist=connectedPersist;\n' + initialization, 1)
+    # Keep the shell and model initialization. Saved clients replace the
+    # template data, and standalone storage and walkthrough seeds stay offline.
+    start = b'const demoShowcaseClients = CLIENTS.slice();'
+    end = b'const omniPageScopes = {'
+    first, last = normalized.index(start), normalized.index(end)
+    initialization = b"""
+connectedRestore=function(){};
+connectedPersist=function(){return true;};
+window.GoverNaraPrototypePersist=connectedPersist;
+contentInitialize();
+connectedInitialize();
+contentFinalize();
+p15Initialize();
+p16Initialize();
+
+"""
+    normalized = replace_once(normalized, normalized[first:last], initialization)
+    script_start = b'(function(){\n"use strict";'
+    normalized = replace_once(normalized, script_start,
+        script_start + NATIVE_PRESENTATION_ACTIONS.encode())
     for original, native in NATIVE_ROUTING:
-        if normalized.count(original) != 1:
-            raise ValueError('The approved document routing point changed')
-        normalized = normalized.replace(original, native, 1)
-    marker = b'p16Initialize();\nif (!location.hash)'
-    if normalized.count(marker) != 1:
-        raise ValueError('The approved document initialization point changed')
-    result = normalized.replace(marker, b'p16Initialize();\n' + PAGE_HOOK.encode() + b'\nif (!location.hash)', 1)
+        normalized = replace_once(normalized, original, native)
+    marker = b'assessmentStageFollowUpSync();\nroute();\n})();'
+    native_start = r"""
+assessmentFollowUpDraft=function(client,item,draft){return draft;};
+cmmcScheduleRequirementReview=function(client,item){
+  var error=assessmentIntakeWriteError(client,item);
+  if(error)return toast(error);
+  var matches=matchingAssessmentSetup(client,item);
+  if(matches.length!==1)return toast('Open iVenture Setup and choose the saved recurring activity for this assessment.');
+  return ivsItemDlg(client,matches[0].key);
+};
+function unsupportedPreviewMutation(){throw Error(previewWriteMessage);}
+gnIsoWorkpaperSave=gnIsoWorkpaperSavePlanDetails=gnIsoSoaSetDecision=unsupportedPreviewMutation;
+gnCsfIncidentSave=gnCsfPrepareSignoff=gnCsfDecideSignoff=unsupportedPreviewMutation;
+gnHipaaPrivacySave=unsupportedPreviewMutation;
+gnHipaaSaveAddressableDecision=function(){return previewWriteMessage;};
+var prototypeAssetReviewChecks=rxWithAssetReviewChecks,prototypeChecklistRows=rxChecklistRows;
+rxWithAssetReviewChecks=function(review,steps){
+  if(steps?.some(step=>step?.step_id))return steps;
+  return prototypeAssetReviewChecks(review,steps);
+};
+rxChecklistRows=function(review,steps,retained){
+  if(steps?.some(step=>step?.step_id))return steps.map((step,index)=>({step:step,index:index}));
+  return prototypeChecklistRows(review,steps,retained);
+};
+omniReadFocus=function(){return {};};
+omniRememberFocus=function(client,program,focus){omniSessionFocus.set(omniFocusKey(client,program),focus);};
+assessmentAddFollowUpSave=function(client,item,values){
+  var error=assessmentIntakeWriteError(client,item);
+  if(error)return error;
+  var text=String(values.text||'').trim(),kind={gap:'Gap',confirm:'Confirm',evidence:'Evidence'}[values.type];
+  if(!kind||values.target)return 'Create or link that record through its saved Policy, Review or Action workspace.';
+  if(!text||text.length>5000)return 'Enter a description of up to 5,000 characters.';
+  if(S.itemDraft&&MWF.isDirty(client,item,S.itemDraft))return 'Save the current assessment draft before adding follow-up.';
+  var draft=MWF.newDraft(client,item),items=(ITA[draft.key]||[]).slice(),previousId=ITA_ID;
+  items.push({id:'ita'+(previousId+1),kind:kind,txt:text,src:'Implementation follow-up',st:'Open',t:new Date()});
+  var result=MWF.commitAssessment(client,item,{...draft,items:items},function(undo){
+    undo(()=>{ITA_ID=previousId;});
+    ITA_ID=previousId+1;
+  });
+  if(!result.ok)return result.error;
+  S.itemDraft=null;S.itemTab='cmmc-follow-up';
+  return '';
+};
+var signedInPoamCloseDialog=cmmcPoamCloseDialog,signedInPoamSaveAction=cmmcPoamSaveAction;
+cmmcPoamCloseDialog=function(client,program,row){
+  if(row.source?.state!=='implemented'||row.source.item?.ver!=='V'||
+    row.source.openCorrectiveActions.length||row.source.awaitingVerification)
+    return toast('Complete independent validation and save the verified assessment before closing this item.');
+  return signedInPoamCloseDialog(client,program,row);
+};
+cmmcPoamSaveAction=function(client,program,row,changes,draft,options){
+  if(changes.status==='Closed'&&draft)return 'Save the verified assessment before closing this item.';
+  if(row.status==='Closed'&&changes.status==='Open')draft=null;
+  return signedInPoamSaveAction(client,program,row,changes,draft,options);
+};
+})();"""
+    normalized = replace_once(normalized,
+        b'Reopening records the requirement as a working gap and recalculates the score.',
+        b'Reopening sends the item to the work queue. Make assessment changes in the saved requirement.')
+    normalized = replace_once(normalized,
+        b'toast("Implementation follow-up saved"+(assessmentReviewKind(client,item)==="cmmc" && values.type!=="confirm" ? " and linked to POA&M." : "."));',
+        b'toast("Implementation follow-up saved.");')
+    result = replace_once(normalized, marker, PAGE_HOOK.encode() + native_start.encode())
     position = result.rfind(b'</body>')
     scripts = b'<script src="/staging-workspace.js"></script><script src="/approved-v3-native.js"></script>'
     result = result[:position] + NATIVE_LOADING_PANEL + scripts + result[position:]

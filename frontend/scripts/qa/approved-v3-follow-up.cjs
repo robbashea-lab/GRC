@@ -11,10 +11,10 @@ module.exports = async function verifyImplementationFollowUp({page, action, fiel
   const gapText = 'Synthetic QA gap: the inventory has no named owner for exceptions.';
   const findingTitle = 'Walkthrough QA inventory exception ownership gap';
   const correctiveTitle = 'Walkthrough QA assign an inventory exception owner';
-  const followUpTab = page.getByRole('tab', {name:/^Implementation Follow-up(?:\s+\d+)?$/});
+  const followUpTab = page.getByRole('tab', {name:'Follow-up',exact:true});
   const panel = page.locator('#gn-assess-tabpanel');
   const followUp = panel.getByText(followUpText, {exact:true});
-  const openRow = text => panel.getByRole('table', {name:'Open follow-up', exact:true})
+  const openRow = text => panel.locator('.cmmc-assess-tab-content').getByRole('table')
     .getByRole('row').filter({hasText:text});
   const readAssessment = async id => {
     const row = (await records(id)).framework_assessments.find(row =>
@@ -32,8 +32,8 @@ module.exports = async function verifyImplementationFollowUp({page, action, fiel
   };
   const addItem = async (kind, text) => {
     await panel.getByRole('button', {name:'Add follow-up', exact:true}).click();
-    await field('kind').selectOption(kind);
-    await field('txt').fill(text);
+    await field('type').selectOption(kind);
+    await field('text').fill(text);
     await action('dlg-run').click();
     await settle();
     await waitFor(async () => matchingItems(await readAssessment(clientId), text).length === 1,
@@ -43,11 +43,11 @@ module.exports = async function verifyImplementationFollowUp({page, action, fiel
   await route('portfolio');
   await page.getByRole('heading', {name:'Client portfolio', level:1, exact:true}).waitFor();
   await route(assessmentRoute);
-  await page.getByLabel('Current implementation', {exact:true}).waitFor();
+  await page.getByRole('heading', {name:control+' assessment',exact:true}).waitFor();
   const before = await readAssessment(clientId);
   await openFollowUp();
   assert.equal(await followUp.count(), 0);
-  await addItem('Confirm', followUpText);
+  await addItem('confirm', followUpText);
   const added = await readAssessment(clientId);
   const [item] = matchingItems(added);
   assert.ok(item.item_id);
@@ -90,7 +90,7 @@ module.exports = async function verifyImplementationFollowUp({page, action, fiel
   const linkedButton = followUpRow.locator('[data-action="open-act"][data-id="' + task.task_id + '"]');
   await linkedButton.click();
   const drawer = page.locator('#drawer');
-  await drawer.getByText(taskTitle, {exact:true}).waitFor();
+  await drawer.getByRole('heading', {level:2,name:taskTitle,exact:true}).waitFor();
   const closeDrawer = drawer.getByRole('button', {name:'Close', exact:true});
   await closeDrawer.click();
   await route('client-brawndo-actions');
@@ -100,9 +100,9 @@ module.exports = async function verifyImplementationFollowUp({page, action, fiel
 
   await route(assessmentRoute);
   await openFollowUp();
-  await addItem('Gap', gapText);
+  await addItem('gap', gapText);
   const gapRow = openRow(gapText);
-  await gapRow.getByRole('button', {name:'Raise finding', exact:true}).click();
+  await gapRow.getByRole('button', {name:'Assign corrective action', exact:true}).click();
   await field('finding').fill(findingTitle);
   await field('title').fill(correctiveTitle);
   await field('owner').selectOption({label:'QA Owner'});
@@ -132,8 +132,8 @@ module.exports = async function verifyImplementationFollowUp({page, action, fiel
   await route(assessmentRoute);
   await openFollowUp();
   await gapRow.locator('[data-action="open-act"][data-id="' + correctiveTask.task_id + '"]').click();
-  await drawer.getByText(correctiveTitle, {exact:true}).waitFor();
-  assert.equal(await gapRow.getByRole('button', {name:'Raise finding', exact:true}).count(), 0);
+  await drawer.getByRole('heading', {level:2,name:correctiveTitle,exact:true}).waitFor();
+  assert.equal(await gapRow.getByRole('button', {name:'Assign corrective action', exact:true}).count(), 0);
   await closeDrawer.click();
 
   await route('client-initech-item-' + control);
@@ -147,8 +147,8 @@ module.exports = async function verifyImplementationFollowUp({page, action, fiel
 
   const cmmcClientId = 'v3sample_cyberdyne';
   await route('client-cyberdyne-program');
-  await page.getByRole('tab', {name:'POA&M', exact:true}).click();
-  const queue = page.locator('#cmmc-poam-results');
+  await page.getByRole('tab', {name:'Assessment and Remediation Workbook', exact:true}).click();
+  const queue = page.getByRole('table', {name:'POA&M work queue',exact:true});
   await queue.waitFor();
   const poam = await api('/frameworks/cmmc/workbook?client_id=' + cmmcClientId);
   assert.equal(poam.client?.client_id, cmmcClientId);

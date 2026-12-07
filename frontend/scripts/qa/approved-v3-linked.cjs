@@ -13,6 +13,12 @@ module.exports = async function verifyLinkedWork({page, action, field, route, se
   const taskTitle = 'Disposable QA inventory corrective action';
   const description = 'Synthetic QA observation for this inventory safeguard only.';
   const resolution = 'Synthetic corrective work submitted for independent validation.';
+  const panel = page.locator('#gn-assess-tabpanel');
+  const openFollowUp = async () => {
+    await page.getByRole('tab', {name:'Follow-up',exact:true}).click();
+    await panel.getByRole('heading', {name:'Open follow-up',exact:true}).waitFor();
+    await settle();
+  };
   const assessmentFor = data => data.framework_assessments.find(row =>
     row.client_id === clientId && row.framework_key === 'cis-ig1' && row.definition_id === ref);
   const judgment = row => [row.status, row.verification, row.assessment_recorded_at];
@@ -32,7 +38,14 @@ module.exports = async function verifyLinkedWork({page, action, field, route, se
   assert.equal(saved.assessment_history.length, before.assessment_history.length+1);
   assert.equal(saved.assessment_history.at(-1).implementation, narrative);
 
-  await action('item-finding').click();
+  await openFollowUp();
+  await panel.getByRole('button', {name:'Add follow-up',exact:true}).click();
+  await field('type').selectOption('gap');
+  await field('text').fill(description);
+  await action('dlg-run').click();
+  await settle();
+  const originatingGap = panel.getByRole('row').filter({hasText:description});
+  await originatingGap.getByRole('button', {name:'Assign corrective action',exact:true}).click();
   await field('finding').fill(findingTitle);
   await field('title').fill(taskTitle);
   await field('description').fill(description);
@@ -60,8 +73,7 @@ module.exports = async function verifyLinkedWork({page, action, field, route, se
   assert.equal(task.priority, 'high');
   assert.equal(task.assignee_id, 'qa-owner');
 
-  await page.getByRole('tab', {name:/^Findings/}).click();
-  const linkedAction = page.locator('#gn-assess-tabpanel [data-action="open-act"][data-id="'+task.task_id+'"]');
+  const linkedAction = panel.locator('[data-action="open-act"][data-id="'+task.task_id+'"]');
   assert.equal(await linkedAction.count(), 1);
   assert.ok((await linkedAction.innerText()).includes(taskTitle));
   await route('client-brawndo-actions');
@@ -72,7 +84,7 @@ module.exports = async function verifyLinkedWork({page, action, field, route, se
   assert.ok((await drawer.innerText()).includes(description));
   await action('act-complete-dlg', task.task_id).click();
   await field('done').fill(resolution);
-  await page.getByRole('button', {name:'Submit for validation', exact:true}).click();
+  await page.locator('#dlg').getByRole('button', {name:'Submit for validation', exact:true}).click();
   await settle();
   await waitFor(async () => (await related()).findings.find(row => row.finding_id === finding.finding_id)?.status === 'remediated',
     'Corrective work did not move the same Finding to Pending validation.');
@@ -93,15 +105,15 @@ module.exports = async function verifyLinkedWork({page, action, field, route, se
   const other = page.locator('#v-client');
   assert.match(await other.locator('.item-head .eyebrow').innerText(), /INITECH/);
   assert.notEqual(await other.getByLabel('Current implementation', {exact:true}).inputValue(), narrative);
-  await other.getByRole('tab', {name:/^Findings/}).click();
+  await openFollowUp();
   assert.equal(await other.locator('[data-id="'+task.task_id+'"]').count(), 0);
   await route(itemRoute);
   assert.match(await other.locator('.item-head .eyebrow').innerText(), /BRAWNDO/);
   assert.equal(await other.getByLabel('Current implementation', {exact:true}).inputValue(), narrative);
-  const linkedWork = other.locator('section.panel').filter({has:page.getByRole('heading', {name:'Linked work', exact:true})});
-  const reopenedAction = linkedWork.locator('[data-action="open-act"][data-id="'+task.task_id+'"]');
+  await openFollowUp();
+  const reopenedAction = panel.locator('[data-action="open-act"][data-id="'+task.task_id+'"]');
   assert.equal(await reopenedAction.count(), 1);
-  assert.match(await reopenedAction.innerText(), /Pending validation/i);
+  assert.match(await reopenedAction.locator('xpath=ancestor::tr').innerText(), /Pending validation/i);
 
   await route('client-prestige-program');
   const programs = page.locator('#side-client');
@@ -139,7 +151,7 @@ module.exports.verifyReviewReport = async function verifyReviewReport({page, rou
   const completedOn = [calendar.year,calendar.month,calendar.day].join('-');
 
   await route('client-brawndo-reports');
-  await page.getByRole('tab', {name:/^Audit packages/}).click();
+  await page.getByRole('tab', {name:/^Audit Packages/}).click();
   const start = page.locator('#rp-start'), end = page.locator('#rp-end');
   if (completedOn > await end.inputValue()) await end.fill(completedOn);
   if (completedOn < await start.inputValue()) await start.fill(completedOn);
@@ -153,7 +165,7 @@ module.exports.verifyReviewReport = async function verifyReviewReport({page, rou
     page.waitForEvent('download'),
     page.waitForResponse(result => new URL(result.url()).pathname === '/api/reports/deliveries' &&
       result.request().method() === 'POST'),
-    register.getByRole('button', {name:'Download', exact:true}).click()
+    register.getByRole('button', {name:/^Download (Recurring reviews|Review schedule and log) as Excel$/i}).click()
   ]);
   assert.ok(response.ok(), 'The native report delivery must be recorded successfully.');
   const request = response.request().postDataJSON();
