@@ -28,6 +28,11 @@ function setup(){
 test('all active saved assessments contribute to the native score while untouched gaps and absent draft stay read-only',async()=>{
   const {context,program}=setup();
   expect(program.nativeCmmcReadiness).toMatchObject({total:110,assessed:110,available:true,sspReady:true});
+  expect(program.nativeCmmcAssessmentRows).toHaveLength(110);
+  expect(program.nativeCmmcAssessmentRows.find(row=>row.id==='3.5.3')).toEqual({
+    id:'3.5.3',state:'gap',status:'in_progress',verification:'verified',weight:5,deduction:5,
+    deductionMin:3,deductionMax:5,withheld:2,eligibility:'blocked',reason:'Confirm the implementation condition',assessedVersion:'origin',
+  });
   expect(program.cmmcSsp).toBeUndefined();
   program.cmmcWorkspace={poamEntries:{'3.5.3':{status:'Open',openedAt:'source-display-only',assessment:{points:999},history:[]}}};
   program.nativeCmmcReadiness.value=999;
@@ -110,6 +115,49 @@ test('SPRS export requires native export authorization and a fresh packet bound 
   expect(api.post).toHaveBeenCalledWith(endpoint+'/export',expect.objectContaining({client_id:'native',level:2,kind:'sprs'}));
   const packet=copy(context.records.cmmcWorkbook);packet.client.client_id='foreign';api.post.mockResolvedValue({data:packet});
   await expect(downloadApprovedCmmc({kind:'sprs',level:2,clientId:'native',api})).rejects.toThrow(/for this client/);
+});
+
+test('combined workbook invokes the approved renderer only for the current audited native records',async()=>{
+  const {context}=setup(),api=context.api,currentPacket=context.records.cmmcWorkbook;
+  const renderWorkbook=jest.fn(()=>'native-cmmc-level-2-assessment-and-remediation-workbook.xlsx');
+  const args={kind:'workbook',level:2,clientId:'native',api,currentPacket,renderWorkbook};
+  api.post.mockResolvedValueOnce({data:{...copy(currentPacket),generated_at:'response metadata'}});
+  await expect(downloadApprovedCmmc(args)).resolves.toMatch(/assessment-and-remediation-workbook\.xlsx$/);
+  expect(api.post).toHaveBeenCalledWith(endpoint+'/export',expect.objectContaining({client_id:'native',level:2,kind:'workbook'}));
+  expect(renderWorkbook).toHaveBeenCalledWith(expect.objectContaining({clientId:'native',level:2,score:expect.objectContaining({
+    value:105,maximum:107,total:110,
+  })}));
+
+  const changed=copy(currentPacket);
+  changed.data.assessments.find(row=>row.definition_id==='3.5.3').implementation='Changed by another user';
+  api.post.mockResolvedValueOnce({data:changed});
+  await expect(downloadApprovedCmmc(args)).rejects.toThrow(/Reload the workspace/);
+  expect(renderWorkbook).toHaveBeenCalledTimes(1);
+
+  const isCurrent=jest.fn().mockReturnValueOnce(true).mockReturnValueOnce(false);
+  api.post.mockResolvedValueOnce({data:currentPacket});
+  await expect(downloadApprovedCmmc({...args,isCurrent})).rejects.toThrow(/client changed/);
+  expect(renderWorkbook).toHaveBeenCalledTimes(1);
+});
+
+test('SSP PDF uses fresh native export authorization and rejects a changed SSP snapshot',async()=>{
+  const {context}=setup(),api=context.api,currentPacket=context.records.cmmcWorkbook;
+  const renderSspPdf=jest.fn(()=>'native-cmmc-level-2-ssp.pdf');
+  const args={kind:'ssp',format:'pdf',level:2,clientId:'native',api,currentPacket,renderSspPdf};
+  api.post.mockRejectedValueOnce(Error('Report access denied'));
+  await expect(downloadApprovedCmmc(args)).rejects.toThrow(/Report access denied/);
+  expect(renderSspPdf).not.toHaveBeenCalled();
+
+  const changed=copy(currentPacket);
+  changed.records.ssp={system:'Changed scope'};
+  api.post.mockResolvedValueOnce({data:changed});
+  await expect(downloadApprovedCmmc(args)).rejects.toThrow(/Reload the workspace/);
+  expect(renderSspPdf).not.toHaveBeenCalled();
+
+  api.post.mockResolvedValueOnce({data:currentPacket});
+  await expect(downloadApprovedCmmc(args)).resolves.toBe('native-cmmc-level-2-ssp.pdf');
+  expect(api.post).toHaveBeenLastCalledWith(endpoint+'/export',expect.objectContaining({client_id:'native',level:2,kind:'ssp'}));
+  expect(renderSspPdf).toHaveBeenCalledWith(expect.objectContaining({clientId:'native',level:2}));
 });
 
 test('the shipped Cyberdyne data generates readable Office SSP, POA&M and SPRS files from the same saved client and score',async()=>{

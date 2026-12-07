@@ -74,7 +74,9 @@ function clientMaterial(state, sourceId) {
   const client=state.clients.find(client=>client.id===sourceId);
   const result = {client:client&&Object.fromEntries(['id','name','industry','lead','env','status','logoUrl','isNew','onboarded','progApp']
     .map(key=>[key,client[key]]))};
-  if(client)result.client.progs=(client.progs || []).map(({nativeCmmcReadiness,domains,positions,...program})=>program);
+  if(client)result.client.progs=(client.progs || []).map(({
+    nativeCmmcReadiness,nativeCmmcAssessmentRows,nativeCmmcConditional,domains,positions,...program
+  })=>program);
   for (const field of ['work','programs','records','profile','own','services','onboarding']) {
     result[field] = state[field]?.[sourceId];
   }
@@ -434,14 +436,18 @@ export async function startNativeWorkspace(page, transport=api) {
   let replayTarget=null, loadingAction=false;
   window.addEventListener('click',async event=>{
     const element=event.target.closest?.('[data-action]');
-    if (!element || element===replayTarget || !ready || saving || pending) return;
+    if (!element || element===replayTarget) return;
+    const kind=({'cmmc-ssp-export':'ssp','cmmc-workbook-export':'workbook','cmmc-export-score':'workbook','poam-export':'workbook'})[element.dataset.action];
+    if (kind) {
+      event.preventDefault();event.stopImmediatePropagation();
+    }
+    if (!ready || saving || pending) return;
     if(['dlg-close','drawer-close'].includes(element.dataset.action))files.clear();
     const initialContext=page.context(),hash=window.location.hash;
     const {sourceId}=initialContext,clientId=identityMaps.clientIds[sourceId];
     const records=nativeRecords[clientId];
     if (!records) return;
     const reviewId=reviewForAction(element,records);
-    const kind=({'cmmc-ssp-export':'ssp','cmmc-export-score':'sprs','poam-export':'poam'})[element.dataset.action];
     if (!reviewId && !kind) return;
     event.preventDefault();event.stopImmediatePropagation();
     if (loadingAction) {status('Loading the current saved record…');return;}
@@ -450,9 +456,13 @@ export async function startNativeWorkspace(page, transport=api) {
       if (kind) {
         const actorId=actor.user_id;
         const program=baseline.clients.find(client=>client.id===sourceId)?.progs?.find(program=>program.k==='cmmc'&&!program.retired);
-        await downloadApprovedCmmc({clientId,level:program?.level,kind,api:transport,
-          isCurrent:()=>page.context().sourceId===sourceId && ready && !saving && !pending});
-        const message='Downloaded the current saved CMMC '+(kind==='ssp'?'SSP':kind==='poam'?'POA&M':'SPRS workbook')+'.';
+        const format=element.dataset.format;
+        await downloadApprovedCmmc({clientId,level:program?.level,kind,format,api:transport,currentPacket:records.cmmcWorkbook,
+          renderWorkbook:model=>page.downloadCmmcWorkbook(sourceId,program.level,model.score),
+          renderSspPdf:model=>page.downloadCmmcSspPdf(sourceId,program.level,model.score),
+          isCurrent:()=>window.location.hash===hash && page.context().sourceId===sourceId &&
+            page.context().program===initialContext.program && actor?.user_id===actorId && ready && !saving && !pending});
+        const message='Downloaded the current saved CMMC '+(kind==='ssp'?'SSP':'assessment and remediation workbook')+'.';
         status(message);
         try{await refreshAudit(clientId,sourceId,actorId);}
         catch{status(message+' Recent audit activity could not be refreshed. Open Existing records → Audit Log to verify it.');}

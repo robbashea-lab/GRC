@@ -49,6 +49,7 @@ from server import app, get_current_user
 import server as native_server
 import approved_v3
 from approved_v3_page import native_document
+from approved_v3_presentation import SIGNED_IN_SOURCE_PATH
 
 app.include_router(approved_v3.router_for(native_server))
 
@@ -70,7 +71,7 @@ async def approved_workspace(request: Request):
             media_type='text/html', headers={'Cache-Control': 'private, no-store'})
     if user.get('role') not in ('super_admin', 'platform_admin'):
         return RedirectResponse('/dashboard', status_code=303)
-    source = (frontend_directory / 'visual-preview.html').read_bytes()
+    source = SIGNED_IN_SOURCE_PATH.read_bytes()
     return HTMLResponse(native_document(source),
         headers={'Cache-Control': 'private, no-store',
                  'X-GoverNara-Source-SHA256': hashlib.sha256(source).hexdigest()})

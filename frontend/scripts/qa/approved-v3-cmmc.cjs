@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const {strFromU8, unzipSync} = require('fflate');
 
 const clientId = 'v3sample_cyberdyne';
+const expectedDownload = 'cyberdyne-cmmc-level-2-assessment-and-remediation-workbook.xlsx';
 const requirement = '3.1.4';
 const practice = 'AC.L2-3.1.4';
 const poamId = 'POAM-3.1.4';
@@ -30,25 +31,34 @@ function rowWith(xml, column, value) {
   return rows[0];
 }
 
-async function downloadWorkbook(page, control, filename) {
+async function downloadWorkbook(page, control) {
   const [download] = await Promise.all([page.waitForEvent('download'), control.click()]);
-  assert.equal(download.suggestedFilename(), clientId+'-cmmc-'+filename+'.xlsx');
+  assert.equal(download.suggestedFilename(), expectedDownload);
   return unzipSync(fs.readFileSync(await download.path()));
 }
 
-module.exports = async function verifyCmmc({page, action, field, route, settle, reload, api, records, waitFor}) {
+module.exports = async function verifyCmmc({page, field, route, settle, reload, api, records, waitFor}) {
   const workbook = () => api('/frameworks/cmmc/workbook?client_id='+clientId);
-  const selectTab = name => page.getByRole('tab', {name, exact:true}).click();
-  const queueTable = page.getByRole('table', {name:'POA&M work items', exact:true});
-  const poamRow = queueTable.locator('tbody tr[data-id="'+requirement+'"]');
+  const workbookTab = page.getByRole('tab', {name:'Assessment and Remediation Workbook',exact:true});
+  const workbookView = page.locator('#gn-cmmc-workbook');
+  const selectView = name => workbookView.getByRole('tab', {name,exact:true}).click();
+  const queueTable = workbookView.getByRole('table', {name:'POA&M work queue',exact:true});
+  const openPoam = page.getByRole('button', {name:'Open '+poamId,exact:true});
+  const poamRow = queueTable.locator('tbody tr').filter({has:openPoam});
   const poamSearch = page.getByRole('searchbox', {name:'Search work items', exact:true});
-  const queue = page.locator('#cmmc-poam-results');
-  const summary = page.locator('.cmmc-score-number');
-  const equation = page.getByLabel('Working score calculation', {exact:true});
-  const submission = page.locator('.cmmc-summary-panel details summary').filter({hasText:'Last recorded SPRS submission'});
+  const queue = workbookView.locator('#gn-cww-queue-results [role="status"]');
+  const scoreMeter = workbookView.getByRole('meter', {name:'Working SPRS score',exact:true});
+  const scoreMeta = workbookView.locator('.gn-cww-sprs .gn-cww-score-meta');
+  const submission = scoreMeta.getByText(/Last recorded SPRS submission/);
+  const drawer = page.locator('#drawer');
   const readAssessment = packet => packet.data.assessments.find(row => row.definition_id === requirement);
   const unaffectedAssessments = packet => packet.data.assessments.filter(row => row.definition_id !== requirement)
     .sort((a,b) => a.definition_id.localeCompare(b.definition_id));
+  async function checkScore(score, known, pending) {
+    assert.equal(await scoreMeter.getAttribute('aria-valuenow'),String(score));
+    assert.equal(await scoreMeter.getAttribute('aria-valuemax'),'110');
+    assert.match(await scoreMeta.innerText(),new RegExp((known+pending)+' points deducted.*'+pending+' points pending'));
+  }
 
   await route('client-cyberdyne-program');
   const before = await workbook();
@@ -65,20 +75,20 @@ module.exports = async function verifyCmmc({page, action, field, route, settle, 
   const original = readAssessment(before);
   assert.equal(original.status, 'addressed');
   assert.equal(original.verification, 'verified');
-  await selectTab('POA&M');
+  await workbookTab.click();
+  await selectView('POA&M work queue');
   assert.equal(await queueTable.isVisible(), true);
-  assert.match(await queue.innerText(), /^23 of 23 work items shown/);
-  assert.equal(await page.locator('.gn-poam-summary [data-val="cmmc-score"]').innerText(),
-    'Provisional working score · 51 / 110');
+  assert.equal(await queue.innerText(),'23 of 23 active POA&M items');
+  assert.equal(await workbookView.getByText('Provisional', {exact:true}).count(),1);
   assert.equal(await poamRow.count(), 0);
-  await selectTab('SPRS Score');
-  assert.equal(await summary.innerText(), '51 / 110');
-  assert.deepEqual(await equation.locator('strong').allTextContents(), ['110','−44','−15']);
+  await checkScore(51,44,15);
   const submittedLabel = await submission.innerText();
   assert.match(submittedLabel, /Not recorded/);
+  await selectView('SPRS scoring register');
   await page.locator('[data-action="cmmc-score-view"][data-val="all"]').click();
-  await page.getByRole('searchbox', {name:'Search scoring requirements', exact:true}).fill(requirement);
-  await page.getByRole('button', {name:'Edit assessment for '+requirement, exact:true}).click();
+  await page.getByRole('searchbox', {name:'Search requirements', exact:true}).fill(requirement);
+  await page.getByRole('button', {name:'Open scoring record for '+practice,exact:true}).click();
+  await drawer.getByRole('button', {name:'Edit assessment',exact:true}).click();
   assert.equal(await field('cmmcQuickStatus').inputValue(), 'I');
   await field('cmmcQuickStatus').selectOption({label:'Not implemented'});
   await field('cmmcQuickVerification').selectOption({label:'Gap identified'});
@@ -109,58 +119,68 @@ module.exports = async function verifyCmmc({page, action, field, route, settle, 
   assert.equal(Object.hasOwn(saved.records, 'plans'), false, 'A gap alone creates no separately saved plan');
 
   await route('client-brawndo-program');
-  assert.equal(await page.getByRole('tab', {name:'SPRS Score', exact:true}).count(), 0);
+  assert.equal(await workbookTab.count(), 0);
   await route('client-cyberdyne-program');
-  await selectTab('SPRS Score');
+  await workbookTab.click();
   // Fixed oracle for the pinned 110-item fixture plus this one weighted gap.
   // Requirement 3.1.4 contributes one known point and no unresolved points.
-  assert.equal(await summary.innerText(), '50 / 110');
-  assert.deepEqual(await equation.locator('strong').allTextContents(), ['110','−45','−15']);
+  await checkScore(50,45,15);
   assert.equal(await submission.innerText(), submittedLabel);
-  const sprs = await downloadWorkbook(page, action('cmmc-export-score'), 'sprs-score');
-  const dashboard = sheet(sprs, 1);
-  for (const [ref, expected] of Object.entries({B3:'Cyberdyne Systems', B14:'50', D14:'60', F21:'50', F22:'15', F23:'65', L19:'Not recorded'}))
-    assert.equal(cell(dashboard, ref), expected, 'SPRS workbook cell '+ref);
-  const scoreRow = rowWith(sheet(sprs, 2), 'A', practice);
-  assert.equal(cell(scoreRow.body, 'C'+scoreRow.row), 'Not implemented');
-  assert.equal(cell(scoreRow.body, 'D'+scoreRow.row), 'Gap identified');
-  assert.equal(cell(scoreRow.body, 'E'+scoreRow.row), '1');
-  assert.equal(cell(scoreRow.body, 'F'+scoreRow.row), '0');
-  assert.equal(cell(scoreRow.body, 'H'+scoreRow.row), narrative);
 
-  await selectTab('POA&M');
-  assert.match(await queue.innerText(), /^24 of 24 work items shown/);
+  await selectView('POA&M work queue');
+  assert.equal(await queue.innerText(),'24 of 24 active POA&M items');
   await poamSearch.fill(requirement);
-  assert.match(await queue.innerText(), /^1 of 24 work items shown/);
+  assert.equal(await queue.innerText(),'1 of 24 active POA&M items');
   assert.equal(await poamRow.count(), 1);
   await poamSearch.fill(poamId);
-  assert.match(await queue.innerText(), /^1 of 24 work items shown/);
+  assert.equal(await queue.innerText(),'1 of 24 active POA&M items');
   assert.equal(await poamRow.count(), 1);
-  assert.equal(await poamRow.locator('.st').innerText(), 'Open');
-  assert.equal(await poamRow.locator('td.gn-poam-points').innerText(), '1 point');
-  await poamRow.getByRole('button', {name:'Open '+poamId}).click();
-  const drawer = page.locator('#drawer');
-  assert.match(await drawer.locator('.eyebrow').innerText(), /^POAM-3\.1\.4 · AC\.L2-3\.1\.4$/);
+  assert.equal(await poamRow.locator('[data-label="Status"] .st').innerText(), 'Open');
+  assert.equal(await poamRow.locator('[data-label="Points"]').innerText(), '1 point');
+  await openPoam.click();
+  assert.match(await drawer.locator('.eyebrow').innerText(), /POAM-3\.1\.4 · AC\.L2-3\.1\.4$/);
   await drawer.getByRole('tab', {name:'Why this exists', exact:true}).click();
   assert.match(await drawer.getByRole('tabpanel').innerText(), /Potential candidate/);
   await drawer.getByRole('button', {name:'Close', exact:true}).click();
-  const poam = await downloadWorkbook(page, action('poam-export'), 'poam');
-  const poamSummary = sheet(poam, 1);
-  assert.equal(cell(poamSummary, 'B3'), 'Cyberdyne Systems');
-  assert.equal(cell(poamSummary, 'B14'), '50');
-  assert.equal(cell(poamSummary, 'D14'), '24');
-  const plan = rowWith(sheet(poam, 4), 'A', poamId);
-  for (const [column, expected] of Object.entries({B:practice,D:'1',E:'Open',F:'Not implemented',G:narrative,M:'Potential candidate'}))
-    assert.equal(cell(plan.body, column+plan.row), expected, 'POA&M workbook column '+column);
+  const combined = await downloadWorkbook(page,workbookView.getByRole('button', {name:'Download Excel workbook',exact:true}));
+  const workbookXml=strFromU8(combined['xl/workbook.xml']);
+  for (const name of ['SPRS Scoring','5-Point POA&amp;M','3-Point POA&amp;M','1-Point POA&amp;M']) {
+    assert.ok(workbookXml.includes('name="'+name+'"'), 'Missing combined workbook worksheet '+name);
+  }
+  assert.equal(cell(sheet(combined,1),'D10'),'Cyberdyne Systems');
+  const dashboard=sheet(combined,2);
+  for (const [ref,expected] of Object.entries({B8:'50',J8:'24',R8:'Not recorded'})) {
+    assert.equal(cell(dashboard,ref),expected,'Workbook dashboard cell '+ref);
+  }
+  const scoring=sheet(combined,3);
+  assert.equal(cell(scoring,'B7'),'50');
+  assert.equal(cell(scoring,'E7'),'Not recorded');
+  let deductions=0,pending=0;
+  for (let index=11;index<=120;index++){
+    deductions+=Number(cell(scoring,'I'+index));
+    pending+=Number(cell(scoring,'P'+index));
+  }
+  assert.deepEqual({deductions,pending,range:[110-deductions,110-deductions+pending]},
+    {deductions:60,pending:15,range:[50,65]});
+  const scoreRow=rowWith(scoring,'B',requirement);
+  for (const [column,expected] of Object.entries({E:'1',H:'NOT MET',I:'1',K:'Open',N:'Not implemented',O:'Gap identified',P:'0'})) {
+    assert.equal(cell(scoreRow.body,column+scoreRow.row),expected,'SPRS scoring workbook column '+column);
+  }
+  const plan=rowWith(sheet(combined,6),'C',requirement);
+  const workToComplete='Separate the duties of individuals to reduce the risk of malevolent activity without collusion.';
+  for (const [column,expected] of Object.entries({D:'Open',E:narrative+'\n\nWork to complete: '+workToComplete,
+    H:'Potential candidate',I:'1',Q:'NOT MET',R:'Open'})) {
+    assert.equal(cell(plan.body,column+plan.row),expected,'POA&M workbook column '+column);
+  }
+  assert.equal(cell(scoreRow.body,'J'+scoreRow.row),cell(plan.body,'B'+plan.row),'Workbook links the same POA&M record.');
 
   const exports = (await records(clientId)).audit_logs.filter(event =>
     event.action === 'prepare-export' && event.entity_type === 'cmmc-workbook' &&
     event.client_id === clientId && event.user_id === 'qa-owner' && event.outcome === 'success');
-  for (const kind of ['SPRS','POAM'])
-    assert.equal(exports.filter(event => event.entity_name === kind).length, 1, kind+' export audit receipt');
+  assert.equal(exports.filter(event=>event.entity_name==='WORKBOOK').length,1,'Combined native export audit receipt');
   return {clientId, requirement, assessmentId:judgment.framework_assessment_id, poamId,
     before:{workingScore:51, range:[51,66], knownDeduction:44, maximumDeduction:59, activePoamItems:23},
     after:{workingScore:50, range:[50,65], knownDeduction:45, maximumDeduction:60, activePoamItems:24,
       target:{status:'Open', points:1, eligibility:'Potential candidate'}},
-    submissionUnchanged:true, otherRequirementsUnchanged:109, exports:['sprs','poam']};
+    submissionUnchanged:true, otherRequirementsUnchanged:109, exports:['workbook']};
 };

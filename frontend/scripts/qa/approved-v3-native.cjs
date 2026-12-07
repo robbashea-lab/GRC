@@ -14,13 +14,18 @@ const build=path.resolve(process.env.APPROVED_QA_BUILD || path.join(root,'deploy
 const hash=bytes=>crypto.createHash('sha256').update(bytes).digest('hex');
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const receipt={checks:[],build:path.basename(build),revision:process.env.GITHUB_SHA||null,
-  source:hash(fs.readFileSync(path.join(build,'visual-preview.html'))),
+  source:hash(fs.readFileSync(path.join(root,'backend/approved-v3-signed-in.html'))),
+  publicDemo:hash(fs.readFileSync(path.join(build,'visual-preview.html'))),
   bundle:hash(fs.readFileSync(path.join(build,'approved-v3-native.js')))};
 const selectedCase=process.env.APPROVED_QA_CASE;
 const traceDirectory=process.env.APPROVED_QA_TRACE_DIR;
 const fast=process.env.APPROVED_QA_FAST==='1';
-if(fast)assert.equal(receipt.source,'5bb03e1219276a01459f2a44be6da44dce71271feb8a17c15a2083e6db397db9',
-  'The built HTML must match the approved mockup bytes');
+if(fast) {
+  assert.equal(receipt.source,'e25b66ba653fbca7a8f36a34b0c37798122daf9b193cb02b191eae7cfb90b653',
+    'The signed-in source must match the latest approved HTML bytes.');
+  assert.equal(receipt.publicDemo,'5bb03e1219276a01459f2a44be6da44dce71271feb8a17c15a2083e6db397db9',
+    'The public Demo keeps its separate pinned source.');
+}
 if(selectedCase)receipt.selectedCase=selectedCase;
 const password=crypto.randomBytes(24).toString('hex'),runId=crypto.randomUUID();
 const owner='owner@example.com',clientId='v3sample_brawndo';
@@ -141,9 +146,13 @@ async function run(){
       return {status:response.status,source:response.headers.get('x-governara-source-sha256'),
         bundle:Array.from(bytes,x=>x.toString(16).padStart(2,'0')).join('')};
     });
-    assert.equal(approved.status,200);assert.equal(approved.source,hash(fs.readFileSync(path.join(build,'visual-preview.html'))));
+    assert.equal(approved.status,200);assert.equal(approved.source,receipt.source);
     assert.equal(approved.bundle,receipt.bundle);
     pass('Normal sign-in opened the authenticated approved page and exact build.');
+    if(fast||selectedCase==='Signed-in visuals')await workflow('Signed-in visuals',async()=>{
+      receipt.signedInVisuals=await require('./approved-v3-visuals.cjs')({page,route,settle,evidenceDirectory:traceDirectory});
+      pass('Latest signed-in visuals across Portfolio, Dashboard, Calendar, Reviews, assessment and CMMC.');
+    });
     if(fast||selectedCase==='Portfolio browser history')await workflow('Portfolio browser history',async()=>{
       const historyPage=await context.newPage();observe(historyPage);
       try{
@@ -190,29 +199,41 @@ async function run(){
       assert.equal(before.recurrence,'semiannual');
       const due='2026-11-12',next='2027-05-12',occurrence=before.current_occurrence_id;
       assert.equal(before.due_date.slice(0,10),due,'Pinned inventory fixture date');
-      await page.getByRole('progressbar',{name:'Review checklist results recorded'}).waitFor();
+      const reviewDrawer=page.locator('#drawer');
+      await reviewDrawer.getByRole('heading',{name:'Checklist',exact:true}).waitFor();
+      await settle();
       await action('rev-complete-dlg',scheduled).click();
       await page.locator('#toast').filter({hasText:/result for every checklist step/i}).waitFor();
       assert.equal(await field('outcome').count(),0,'Incomplete checklist must block completion');
       assert.deepEqual((await getRevision(review.nativeId)).occurrences,before.occurrences);
-      const steps=await page.locator('#drawer [data-action="rck"][data-val="Pass"]').evaluateAll(
-        buttons=>buttons.map(button=>button.dataset.step));
+      const contract=await api('/reviews/'+encodeURIComponent(review.nativeId)+'/completion-guide');
+      assert.equal(contract.occurrence_id,occurrence);
+      const recordResult=reviewDrawer.getByRole('button',{name:'Record another result',exact:true});
+      await settle();
+      await recordResult.click();
+      await field('reviewStep').waitFor();
+      const steps=await field('reviewStep').locator('option').evaluateAll(
+        options=>options.filter(option=>option.value!=='').map(option=>option.value));
       const count=steps.length;
       assert.ok(count>0,'A real checklist must be offered');
+      assert.equal(count,contract.steps.length,'The editor must offer exactly the native checklist contract.');
       const note='Disposable browser fixture. This step has no operational customer scope.';
       for(const step of steps){
         const choice=step===steps.at(-1)?'N/A':'Pass';
-        await page.locator('#drawer [data-action="rck"][data-step="'+step+'"][data-val="'+choice+'"]').click();
+        if(step!==steps[0])await recordResult.click();
+        await field('reviewStep').selectOption(step);
+        await field('reviewResult').selectOption(choice);
         if(choice==='N/A'){
-          const input=page.locator('#drawer [data-rck-note="'+step+'"]');
-          await input.fill(note);await input.press('Tab');
+          await field('reviewReason').fill(note);
         }
+        await page.getByRole('button',{name:'Save result',exact:true}).click();
         await settle();
         await assertSuccessfulSaves();
       }
       await action('rev-complete-dlg',scheduled).click();
       const conclusion='Disposable browser QA recurring occurrence.';
       const reference='Synthetic inventory result for this occurrence.';
+      await page.locator('#dlg').getByRole('radio',{name:'No exceptions noted',exact:true}).click();
       await field('notes').fill(conclusion);
       await field('supportingReference').fill(reference);
       await action('dlg-run').click();await settle();
@@ -248,7 +269,7 @@ async function run(){
         assert.equal(await savedHistory.count(),1);
         await savedHistory.click();
         const historyDrawer=reopened.locator('#drawer');
-        assert.equal(await historyDrawer.locator('.review-check-note').count(),1);
+        assert.equal(await historyDrawer.locator('.rx-check-item').filter({hasText:note}).count(),1);
         assert.ok((await historyDrawer.innerText()).includes(note));
         await reopened.goto(base+'/clients#client-brawndo-calendar');await ready(reopened);
         const grid=reopened.locator('.cal-grid');
@@ -291,7 +312,7 @@ async function run(){
         pass('Implementation Follow-up');
       });
     }
-    if(fast||['CIS recurring review','CMMC scoring','Linked workflows','Implementation Follow-up'].includes(selectedCase)) {
+    if(fast||['Signed-in visuals','CIS recurring review','CMMC scoring','Linked workflows','Implementation Follow-up'].includes(selectedCase)) {
       if(issues.length)throw Error(issues.map(issue=>issue.label+': '+issue.message).join('\n'));
       step='Check browser and API errors';
       assert.deepEqual(pageErrors,[]);assert.deepEqual(failures,[]);
@@ -313,13 +334,18 @@ async function run(){
     }
     for(const width of [1920,390]){
       await page.setViewportSize({width,height:900});
-      const size=await page.locator('.cal-grid').first().evaluate(grid=>({grid:grid.getBoundingClientRect().width,
+      const size=await page.locator('.gn-work-calendar').evaluate(panel=>({
+        grid:panel.querySelector('.cal-grid').getBoundingClientRect().width,
         workspace:document.querySelector('#v-client .dash-head').getBoundingClientRect().width,
-        panel:grid.closest('.panel').getBoundingClientRect().width,documentWidth:document.documentElement.scrollWidth}));
+        panel:panel.getBoundingClientRect().width,documentWidth:document.documentElement.scrollWidth}));
       receipt.calendarWidths[width+'px']=size;
       assert.ok(Math.abs(size.panel-size.workspace)<4,'Calendar panel follows full workspace width at '+width);
       assert.ok(size.documentWidth<=width+1,'Calendar does not overflow the page at '+width);
       if(width>1000)assert.ok(size.grid>=size.workspace-20,'Wide desktop grid expands with the workspace');
+      else {
+        await page.locator('.gn-calendar-mobile-agenda').waitFor();
+        await page.locator('.gn-calendar-desktop-agenda').waitFor({state:'hidden'});
+      }
     }
     await page.setViewportSize({width:1440,height:900});
     assert.equal((await api('/clients')).find(c=>c.client_id==='qa-existing')?.name,'Retained QA client');
@@ -351,7 +377,9 @@ async function run(){
     });
     await workflow('Review and evidence',async()=>{
     await route('client-brawndo-reviews');await action('open-rev',scheduled).click();
-    await page.locator('#drawer .review-check-card').first().waitFor();await action('rev-complete-dlg',scheduled).click();
+    await page.locator('#drawer').getByRole('heading',{name:'Checklist',exact:true}).waitFor();
+    await settle();
+    await action('rev-complete-dlg',scheduled).click();
     await page.locator('#toast').filter({hasText:/result for every checklist step/i}).waitFor();
     assert.equal(await field('outcome').count(),0,'Missing checklist steps must prevent completion.');
     await page.locator('#drawer [data-action="dr-tab"][data-val="evidence"]').click();
@@ -418,10 +446,11 @@ async function runAdditional({page,action,field,route,settle,reload,snapshot,api
   });
   await workflow('CMMC export',async()=>{
   await route('client-cyberdyne-program');
-  await page.getByRole('button',{name:/SPRS score/i}).first().click();
-  const download=page.waitForEvent('download');await action('cmmc-export-score').click();
+  await page.getByRole('tab',{name:'Assessment and Remediation Workbook',exact:true}).click();
+  const download=page.waitForEvent('download');await action('cmmc-workbook-export').click();
   const workbook=await download;assert.ok(fs.readFileSync(await workbook.path()).subarray(0,2).equals(Buffer.from('PK')));
-  pass('Downloaded a native CMMC SPRS workbook.');
+  assert.equal(workbook.suggestedFilename(),'cyberdyne-cmmc-level-2-assessment-and-remediation-workbook.xlsx');
+  pass('Downloaded the native combined CMMC workbook.');
   });
   await workflow('Client onboarding',async()=>{
   await route('client-management');await action('add-client').click();await field('name').fill('Browser QA new client');
@@ -482,6 +511,33 @@ async function runAdditional({page,action,field,route,settle,reload,snapshot,api
     assert.equal((await snapshot()).clients.find(c=>c.id===client.id).activeProg,program.k);
   }
   pass('A new six-framework client completed onboarding, retained CIS IG3/CMMC L2 scopes and all six native program links after reload.');
+  const sameReference='5.1', description='Synthetic QA CIS 5.1 account inventory confirmation.';
+  const deepLink=program=>'client-'+client.id+'-item-'+sameReference+'?framework='+program;
+  const panel=page.locator('#gn-assess-tabpanel');
+  const displayFollowUp=async program=>{
+    await route(deepLink(program));
+    await page.locator('.gn-assess-grid[data-record-key^="'+program+'|'+client.id+'|"]').waitFor();
+    await page.getByRole('tab',{name:'Follow-up',exact:true}).click();
+    await settle();
+  };
+  await displayFollowUp('cis');
+  await panel.getByRole('button',{name:'Add follow-up',exact:true}).click();
+  await field('type').selectOption('confirm');await field('text').fill(description);
+  await action('dlg-run').click();await settle();
+  const scopedRows=async()=> (await records(saved.client_id)).framework_assessments
+    .filter(row=>row.definition_id===sameReference&&['cis-ig1','iso-27001'].includes(row.framework_key));
+  const includesFollowUp=row=>row.items_to_address?.some(item=>item.text===description);
+  await waitFor(async()=>(await scopedRows()).find(row=>row.framework_key==='cis-ig1'&&includesFollowUp(row)),
+    'The CIS safeguard did not save its same-number ISO counterpart isolation fixture.');
+  await reload();await displayFollowUp('iso');
+  assert.equal(await panel.getByText(description,{exact:true}).count(),0);
+  const rows=await scopedRows();
+  assert.equal(rows.length,2);
+  assert.equal(rows.filter(includesFollowUp).length,1);
+  assert.equal(rows.find(includesFollowUp).framework_key,'cis-ig1');
+  await displayFollowUp('cis');
+  assert.equal(await panel.getByText(description,{exact:true}).count(),1);
+  pass('The new client keeps its saved CIS 5.1 follow-up separate from ISO 27001 clause 5.1 after reload and switching.');
   });
 }
 if(fast&&selectedCase)throw Error('APPROVED_QA_FAST runs all release browser workflows. Unset APPROVED_QA_CASE.');

@@ -1,6 +1,7 @@
 **
 !backend
 !backend/*.py
+!backend/approved-v3-signed-in.html
 !backend/fonts
 !backend/fonts/**
 !backend/common_passwords.txt

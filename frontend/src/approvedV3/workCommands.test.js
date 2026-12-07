@@ -136,6 +136,29 @@ test('checklist progress is written against the native guide revision and can be
   expect(args.after.checklists[key].nativeGuideRevision).toBe('v2');
 });
 
+test('the first result can start its occurrence without overwriting a concurrent checklist change',async()=>{
+  const args=input(),key='s|r1|raw-1';
+  args.after.work.s.revs[0].st='In progress';
+  args.after.checklists={[key]:{st:{0:'Pass'},steps:[{step_id:'inventory'}],
+    nativeContractToken:guide.contract_token,nativeGuideRevision:'v1'}};
+  const started={...review,status:'in_progress',updated_at:'v2'};
+  const current={...guide,expected_updated_at:'v2'};
+  args.api.post.mockResolvedValueOnce({data:{...started,r4_current_checklist:{occurrence_id:'occ-1',results:[
+    {step_id:'inventory',result:'Exception',reason:'Another reviewer saved first.'}
+  ]}}}).mockResolvedValue({data:started});
+  args.api.get.mockResolvedValue({data:current});
+  args.api.put=jest.fn().mockResolvedValue({data:{...current,expected_updated_at:'v3'}});
+  await expect(applyWorkChanges(args)).rejects.toThrow('The saved checklist changed');
+  expect(args.api.put).not.toHaveBeenCalled();
+  args.pendingRequests.clear();
+  await applyWorkChanges(args);
+  expect(args.api.post).toHaveBeenCalledWith('/reviews/native-r/start',{occurrence_id:'occ-1'},expect.any(Object));
+  expect(args.api.put).toHaveBeenCalledWith('/reviews/native-r/completion-guide',expect.objectContaining({
+    occurrence_id:'occ-1',expected_updated_at:'v2',
+    checklist:{contract_token:guide.contract_token,results:[{step_id:'inventory',result:'Pass',reason:''}]}
+  }),expect.any(Object));
+});
+
 test('a cycle ticket saves against the same occurrence and keeps its checklist after a recurring ticket save',async()=>{
   const args=input(),key='s|r1|raw-1';
   const results=[{step_id:'inventory',result:'N/A',reason:'Test record has no devices.'}];

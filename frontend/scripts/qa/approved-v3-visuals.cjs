@@ -1,0 +1,82 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+module.exports = async function verifySignedInVisuals({page, route, settle, evidenceDirectory}) {
+  const workspace = page.locator('#v-client');
+  const viewport = page.viewportSize();
+  const screenshots = [];
+  async function capture(screen) {
+    if (!evidenceDirectory) return;
+    fs.mkdirSync(evidenceDirectory, {recursive:true});
+    const filename = 'signed-in-' + screen + '.png';
+    await page.screenshot({path:path.join(evidenceDirectory,filename),animations:'disabled'});
+    screenshots.push(filename);
+  }
+
+  await route('portfolio');
+  const portfolio = page.locator('#v-portfolio');
+  const directory = portfolio.getByRole('table');
+  await portfolio.getByRole('heading', {level:1,name:'Client portfolio',exact:true}).waitFor();
+  assert.deepEqual(await directory.getByRole('columnheader').allTextContents(),
+    ['Client','Frameworks','GRC lead','Industry']);
+  assert.equal(await portfolio.locator('#sort option[value="portfolio"]').textContent(),'Portfolio order');
+  const brawndo = directory.getByRole('button', {name:'Open Brawndo overview',exact:true});
+  await brawndo.waitFor();
+  await capture('portfolio');
+  await brawndo.click();
+  await page.getByRole('button', {name:'Open client portal',exact:false}).click();
+
+  await workspace.getByRole('heading', {level:1,name:'Brawndo',exact:true}).waitFor();
+  for (const name of ['Domain implementation profile','Risk matrix','Priority work']) {
+    await workspace.getByRole('heading', {name,exact:true}).waitFor();
+  }
+  await capture('dashboard');
+
+  await route('client-brawndo-calendar');
+  await workspace.getByRole('heading', {level:1,name:'Calendar',exact:true}).waitFor();
+  const calendar = workspace.locator('.gn-work-calendar');
+  await calendar.getByRole('radiogroup', {name:'Calendar view',exact:true}).getByRole('radio',{name:'Month',exact:true}).waitFor();
+  await calendar.locator('.gn-calendar-grid').waitFor();
+  const desktopWidths = await calendar.evaluate(panel=>({
+    panel:panel.getBoundingClientRect().width,
+    heading:panel.parentElement.querySelector('.dash-head').getBoundingClientRect().width,
+  }));
+  assert.ok(Math.abs(desktopWidths.panel - desktopWidths.heading) < 4, 'Calendar fills the desktop workspace.');
+  await capture('calendar-desktop');
+  try {
+    await page.setViewportSize({width:390,height:900});
+    await calendar.getByLabel('Jump to date', {exact:true}).waitFor();
+    await workspace.locator('.gn-calendar-mobile-agenda').waitFor();
+    await page.waitForFunction(()=>document.documentElement.scrollWidth<=window.innerWidth+1);
+    await capture('calendar-phone');
+  } finally {
+    await page.setViewportSize(viewport);
+  }
+
+  await route('client-brawndo-reviews');
+  await workspace.getByRole('heading', {level:1,name:'Reviews',exact:true}).waitFor();
+  await workspace.getByRole('heading', {name:'Reviews register',exact:true}).waitFor();
+  await workspace.locator('.gn-review-row').first().waitFor();
+  await capture('reviews');
+
+  await route('client-brawndo-item-1.1');
+  await workspace.getByRole('tab', {name:'Tools & records',exact:true}).waitFor();
+  await workspace.getByRole('tab', {name:'Follow-up',exact:true}).click();
+  await settle();
+  await workspace.getByRole('heading', {name:'Open follow-up',exact:true}).waitFor();
+  await workspace.getByRole('heading', {name:'Completed',exact:true}).waitFor();
+  await capture('assessment-follow-up');
+
+  await route('client-cyberdyne-program');
+  await workspace.getByRole('tab', {name:'Assessment and Remediation Workbook',exact:true}).click();
+  const workbook = workspace.locator('#gn-cmmc-workbook');
+  await workbook.getByRole('heading', {name:'Assessment and Remediation Workbook',exact:true}).waitFor();
+  for (const name of ['POA&M work queue','SPRS scoring register','Closeout history']) {
+    await workbook.getByRole('tab', {name,exact:true}).waitFor();
+  }
+  await workbook.getByRole('button', {name:'Download Excel workbook',exact:true}).waitFor();
+  await capture('cmmc-workbook');
+  await route('portfolio');
+  return {desktopWidths,phoneWidth:390,screenshots};
+};
