@@ -161,6 +161,8 @@ module.exports.verifyReviewReport = async function verifyReviewReport({page, rou
   await page.getByText('Single reports', {exact:true}).click();
   const workbook = 'Review-schedule-and-log.xlsx';
   const register = page.locator('.rp-single').filter({hasText:/Recurring reviews|Review schedule and log/i});
+  await register.getByRole('button', {name:/^Download (Recurring reviews|Review schedule and log) as PDF$/i}).click();
+  await page.getByText('Choose XLSX to download this report from saved staging records.', {exact:true}).waitFor({state:'visible'});
   const [download,response] = await Promise.all([
     page.waitForEvent('download'),
     page.waitForResponse(result => new URL(result.url()).pathname === '/api/reports/deliveries' &&
