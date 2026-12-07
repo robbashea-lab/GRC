@@ -39,7 +39,9 @@ async function downloadWorkbook(page, control, filename) {
 module.exports = async function verifyCmmc({page, action, field, route, settle, reload, api, records, waitFor}) {
   const workbook = () => api('/frameworks/cmmc/workbook?client_id='+clientId);
   const selectTab = name => page.getByRole('tab', {name, exact:true}).click();
-  const poamRow = page.locator('#cmmc-poam-family-groups [data-action="poam-open"][data-id="'+requirement+'"]');
+  const queueTable = page.getByRole('table', {name:'POA&M work items', exact:true});
+  const poamRow = queueTable.locator('tbody tr[data-id="'+requirement+'"]');
+  const poamSearch = page.getByRole('searchbox', {name:'Search work items', exact:true});
   const queue = page.locator('#cmmc-poam-results');
   const summary = page.locator('.cmmc-score-number');
   const equation = page.getByLabel('Working score calculation', {exact:true});
@@ -64,7 +66,10 @@ module.exports = async function verifyCmmc({page, action, field, route, settle, 
   assert.equal(original.status, 'addressed');
   assert.equal(original.verification, 'verified');
   await selectTab('POA&M');
-  assert.match(await queue.innerText(), /^23 of 23 items shown/);
+  assert.equal(await queueTable.isVisible(), true);
+  assert.match(await queue.innerText(), /^23 of 23 work items shown/);
+  assert.equal(await page.locator('.gn-poam-summary [data-val="cmmc-score"]').innerText(),
+    'Provisional working score · 51 / 110');
   assert.equal(await poamRow.count(), 0);
   await selectTab('SPRS Score');
   assert.equal(await summary.innerText(), '51 / 110');
@@ -124,13 +129,16 @@ module.exports = async function verifyCmmc({page, action, field, route, settle, 
   assert.equal(cell(scoreRow.body, 'H'+scoreRow.row), narrative);
 
   await selectTab('POA&M');
-  assert.match(await queue.innerText(), /^24 of 24 items shown/);
-  await page.getByRole('searchbox', {name:'Search work items', exact:true}).fill(requirement);
-  assert.match(await queue.innerText(), /^1 of 24 items shown/);
+  assert.match(await queue.innerText(), /^24 of 24 work items shown/);
+  await poamSearch.fill(requirement);
+  assert.match(await queue.innerText(), /^1 of 24 work items shown/);
+  assert.equal(await poamRow.count(), 1);
+  await poamSearch.fill(poamId);
+  assert.match(await queue.innerText(), /^1 of 24 work items shown/);
   assert.equal(await poamRow.count(), 1);
   assert.equal(await poamRow.locator('.st').innerText(), 'Open');
-  assert.equal(await poamRow.locator('.cmmc-point').getAttribute('data-points'), '1');
-  await poamRow.click();
+  assert.equal(await poamRow.locator('td.gn-poam-points').innerText(), '1 point');
+  await poamRow.getByRole('button', {name:'Open '+poamId}).click();
   const drawer = page.locator('#drawer');
   assert.match(await drawer.locator('.eyebrow').innerText(), /^POAM-3\.1\.4 · AC\.L2-3\.1\.4$/);
   await drawer.getByRole('tab', {name:'Why this exists', exact:true}).click();

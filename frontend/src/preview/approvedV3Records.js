@@ -302,6 +302,11 @@ function overlayClientProfile(view,client,row,records,users) {
 
 // Applies the authorized native records to a caller-owned display template. The server
 // must filter that template by tenant first. No role or access decisions are made here.
+function sourceAssessmentItemId(item) {
+  return String(item.source_record_id ?? (item.request_id?.startsWith('approved_v3_item_')
+    ? item.request_id.slice('approved_v3_item_'.length) : item.item_id));
+}
+
 function overlayApprovedClientAssessments(view,records,{clientIds={},asOfDate='2026-11-17'}={}) {
   const displayDay=asOfDate instanceof Date
     ? Date.UTC(asOfDate.getFullYear(),asOfDate.getMonth(),asOfDate.getDate())
@@ -310,7 +315,16 @@ function overlayApprovedClientAssessments(view,records,{clientIds={},asOfDate='2
   const users=new Map((records.users||[]).map(u=>[u.user_id,u.name]));
   const clients=new Map((records.clients||[]).map(c=>[c.source_client_id,c]));
   const byId=new Map((records.clients||[]).map(c=>[c.client_id,c]));
-  const assessments=new Map((records.framework_assessments||[]).map(r=>[[r.client_id,r.framework_key,r.definition_id.toLowerCase()].join('|'),r]));
+  const nativeAssessments=records.framework_assessments||[];
+  const assessments=new Map(nativeAssessments.map(r=>[[r.client_id,r.framework_key,r.definition_id.toLowerCase()].join('|'),r]));
+  // Reserve restored identities, including removed entries whose request IDs
+  // are still replay-protected by the server.
+  for(const assessment of nativeAssessments) for(const item of assessment.items_to_address || []) {
+    const number=Number(/^ita(\d+)$/.exec(sourceAssessmentItemId(item))?.[1]);
+    if(Number.isSafeInteger(number) && number>(view.itaId||0)) view.itaId=number;
+  }
+  const tasks=new Map((records.tasks || []).map(task=>[task.task_id,task]));
+  const findings=new Map((records.findings || []).map(finding=>[finding.finding_id,finding]));
   const implementationKeys=new Map(Object.keys(view.itemCur||{}).map(key=>{
     const [cid,program,id]=key.split('|');
     return [[cid,program.split(':')[0],String(id).toLowerCase()].join('|'),key];
@@ -366,11 +380,20 @@ function overlayApprovedClientAssessments(view,records,{clientIds={},asOfDate='2
         view.ita||={};
         const previous=new Map((view.ita[key]||[]).map(i=>[String(i.id),i]));
         view.ita[key]=(assessment.items_to_address||[]).filter(i=>i.state!=='removed').map(i=>{
-          const raw=String(i.source_record_id??(i.request_id?.startsWith('approved_v3_item_')?i.request_id.slice(17):i.item_id));
+          const raw=sourceAssessmentItemId(i);
           const prior=previous.get(raw)||{};
+          const matchesItem=record=>record?.client_id===row.client_id && record.framework_key===assessment.framework_key &&
+            record.framework_assessment_id===assessment.framework_assessment_id && record.assessment_item_id===i.item_id;
+          const finding=findings.get(i.finding_id);
+          const task=tasks.get(i.task_id || finding?.primary_task_id);
+          // Corrective actions inherit their assessment scope through the Finding.
+          const linked=i.task_id ? matchesItem(task) : matchesItem(finding) &&
+            task?.client_id===row.client_id && task.finding_id===finding.finding_id;
           return {...prior,id:raw,kind:({gap:'Gap',evidence:'Evidence',confirmation:'Confirm'})[i.item_type]||(i.kind==='gap'?'Gap':'Confirm'),
             txt:i.text,src:prior.src||i.source||(i.origin==='manual'?'Manual':'Guided assessment'),
-            st:i.state==='open'?'Open':'Resolved',resolution:i.resolution||'',...(i.created_at?{t:new Date(i.created_at)}:{})};
+            st:i.state==='open'?'Open':'Resolved',resolution:i.resolution||'',
+            act:linked ? task.source_record_id || task.task_id : undefined,
+            ...(i.created_at?{t:new Date(i.created_at)}:{})};
         });
       }
     }

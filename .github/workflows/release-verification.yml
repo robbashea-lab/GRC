@@ -99,7 +99,7 @@ jobs:
           node scripts/qa/approved-v3-native.cjs 2>&1 | tee "$RUNNER_TEMP/governara-browser-receipt/browser.log"
           node -e 'const result = require(process.env.APPROVED_QA_RECEIPT);
             if (result.result !== "pass" || result.revision !== process.env.GITHUB_SHA ||
-                !result.cisReview || !result.cmmc || !result.linked || !result.reviewReport) process.exit(1)'
+                !result.cisReview || !result.cmmc || !result.linked || !result.reviewReport || !result.followUp) process.exit(1)'
       - name: Preserve authenticated browser evidence
         if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
