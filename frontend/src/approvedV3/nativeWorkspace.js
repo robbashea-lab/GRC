@@ -1,7 +1,7 @@
 import api, {formatError, setWorkspaceMode} from '../lib/api';
 import {recordUuid} from '../lib/recordUuid';
 import {stableJson} from '../lib/stableJson';
-import {approvedV3IdentityMaps, overlayApprovedClientAssessments,approvedHipaaSupplement} from '../preview/approvedV3Records';
+import {approvedV3IdentityMaps, overlayApprovedClientAssessments,approvedHipaaSupplement,frameworkKeys} from '../preview/approvedV3Records';
 import {overlayApprovedV3Work} from '../preview/approvedV3Work';
 import {overlayApprovedV3Registers} from '../preview/approvedV3Registers';
 import {applyClientChanges,approvedOnboardingPlan} from './clientCommands';
@@ -13,6 +13,7 @@ import {overlayNativeAudit} from './auditProjection';
 import {loadGlobalRecords,overlayGlobalRecords,applyGlobalChanges} from './adminCommands';
 import {approvedReportEvidence,createApprovedReportDownloader} from './reportDownloads';
 import {loadApprovedSetupCatalog,approvedSetupActivities} from './setupActivities';
+import {implementationFollowUpPolicyKeys,renderImplementationFollowUp} from './implementationFollowUp';
 
 const endpoint = '/v3/approved-portfolio';
 const draftFields = ['itemHist','itemExtra','onboarding','activity'];
@@ -349,6 +350,11 @@ export async function startNativeWorkspace(page, transport=api) {
   }
 
   page.configure({
+    renderImplementationFollowUp,
+    followUpPolicyKeys:(sourceId,kind,ref)=>{
+      const cid=identityMaps?.clientIds?.[sourceId];
+      return implementationFollowUpPolicyKeys(nativeRecords?.[cid],cid,frameworkKeys[kind],ref);
+    },
     hipaaSupplement:approvedHipaaSupplement,
     setupActivities:sourceId=>{
       const cid=identityMaps?.clientIds?.[sourceId],records=nativeRecords?.[cid];

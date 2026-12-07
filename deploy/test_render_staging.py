@@ -101,6 +101,7 @@ class HostingTests(unittest.TestCase):
         from approved_v3_page import (
             native_document, PAGE_HOOK, NATIVE_LOADING_PANEL, NATIVE_LOADING_STYLE, NATIVE_ROUTING,
         )
+        from approved_v3_poam_presentation import apply_poam_presentation
         source = source.replace(b'\r\n',b'\n')
         expected = native_document(source)
         for method in (self.client.get, self.client.head):
@@ -118,7 +119,9 @@ class HostingTests(unittest.TestCase):
                     without_hook = without_hook.replace(NATIVE_LOADING_STYLE,b'',1)
                     for original, native in reversed(NATIVE_ROUTING):
                         without_hook = without_hook.replace(native, original, 1)
-                    self.assertEqual(without_hook, source)
+                    self.assertEqual(without_hook, apply_poam_presentation(source))
+                    self.assertIn(b'aria-label="POA&amp;M work items"', response.content)
+                    self.assertNotIn(b'aria-label="POA&amp;M work items"', source)
                     self.assertEqual(response.content,expected)
                 else:
                     self.assertEqual(response.content, b'')

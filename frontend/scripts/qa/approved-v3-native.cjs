@@ -285,7 +285,13 @@ async function run(){
       receipt.reviewReport=await require('./approved-v3-linked.cjs').verifyReviewReport(browserContext,receipt.cisReview);
       pass('The native Review export retained the exact completed occurrence and next scheduled date.');
     });
-    if(fast||['CIS recurring review','CMMC scoring','Linked workflows'].includes(selectedCase)) {
+    if(fast||selectedCase==='Implementation Follow-up') {
+      await workflow('Implementation Follow-up',async()=>{
+        receipt.followUp=await require('./approved-v3-follow-up.cjs')(browserContext);
+        pass('Implementation Follow-up');
+      });
+    }
+    if(fast||['CIS recurring review','CMMC scoring','Linked workflows','Implementation Follow-up'].includes(selectedCase)) {
       if(issues.length)throw Error(issues.map(issue=>issue.label+': '+issue.message).join('\n'));
       step='Check browser and API errors';
       assert.deepEqual(pageErrors,[]);assert.deepEqual(failures,[]);

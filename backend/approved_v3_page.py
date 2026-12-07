@@ -2,6 +2,7 @@
 import hashlib
 
 from approved_v3 import SOURCE_SHA256
+from approved_v3_poam_presentation import apply_poam_presentation
 
 
 NATIVE_ROUTING = (
@@ -65,6 +66,36 @@ function resolveSavedFrameworkRoute(){
 }
 window.GoverNaraNativePage=(function(){
   var callbacks=null, importing=false, editing=false;
+  var renderSavedAssessment=renderItem;
+  renderItem=function(){
+    var result=renderSavedAssessment.apply(this,arguments);
+    var form=document.querySelector('#v-client .gn-assess-form');
+    if(!form||!callbacks?.renderImplementationFollowUp)return result;
+    var client=S.clientId&&byId(S.clientId),item=client&&curIt(client);
+    if(!item)return result;
+    if(S.itemTab!=='ita'){callbacks.renderImplementationFollowUp(form);return result;}
+    var writable=true;
+    try { CONNECTED.assertWritable(client.id); } catch(error) { writable=false; }
+    var linked=itemLinked(client,item),kind=regFor(client).kind;
+    var setup=writable ? v34SetupEntries(client).filter(function(candidate){
+      var activity=candidate.nativeActivity;
+      return activity?.provider_relevant&&!activity.internal&&!candidate.rem&&
+        (activity.assessment_bindings?.some(binding=>binding.k===kind&&binding.id===item.id)||
+          activity.source_mappings?.some(mapping=>mapping.explicit&&mapping.k===kind&&mapping.supportIds?.includes(item.id)));
+    }) : [];
+    var policyKeys=new Set(callbacks.followUpPolicyKeys(client.id,kind,item.id));
+    var policies=buildPgm(client.id).pols;
+    var linkedPolicies=policies.filter(policy=>policyKeys.has(String(policy.wfId))).map(policy=>({
+      id:policy.name,title:policy.name,st:policy.st,owner:policy.owner,version:policy.ver,
+      linkable:policies.filter(row=>row.name===policy.name).length===1
+    }));
+    callbacks.renderImplementationFollowUp(form,{reviews:linked.revs,actions:linked.acts,policies:linkedPolicies,reviewCadences:CAD_X,
+      isRecurringReview:review=>{
+        try{return Boolean(review.nativeId)&&CONNECTED.validateCadence(review.cad).unit!=='once';}catch{return false;}
+      },
+      formatDate:fDs,writable,setupActivityKey:setup.length===1?setup[0].key:null});
+    return result;
+  };
   var nativeViewRevision=0,sourceOpenDialog=openDlg;
   var staleFormMessage='Saved records changed. Reopen this item to review the latest values before saving. Your draft remains here until you close it.';
   openDlg=function(){
@@ -910,6 +941,7 @@ def native_document(source):
     normalized = source.replace(b'\r\n', b'\n')
     if hashlib.sha256(normalized).hexdigest() != SOURCE_SHA256:
         raise ValueError('The native integration must use the approved source document')
+    normalized = apply_poam_presentation(normalized)
     initialization = b'contentInitialize();\nconnectedInitialize();'
     if normalized.count(initialization) != 1:
         raise ValueError('The approved source initialization changed')

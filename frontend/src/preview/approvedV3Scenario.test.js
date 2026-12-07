@@ -96,6 +96,53 @@ test('saved assessment history, current follow-ups, and the returned actor’s p
   expect(view.guideSaved[key]).toMatchObject({nativeRevision:2,ans:{freq:'Six months'},savedAt:new Date('2026-11-25T11:00:00Z')});
 });
 
+test('follow-up Actions reopen only for the exact saved client, framework, assessment and item',()=>{
+  const view=copy(scenario.source_state),records=freshApprovedDemo(),key='brawndo|cis:8.1|1.1';
+  const assessment=records.framework_assessments.find(a=>a.client_id==='v3sample_brawndo'&&a.definition_id==='1.1');
+  assessment.items_to_address=[{item_id:'follow-up',task_id:'native-action',item_type:'confirmation',
+    state:'open',origin:'manual',text:'Confirm inventory coverage'}];
+  const task={task_id:'native-action',source_record_id:'action-source',client_id:assessment.client_id,
+    framework_key:assessment.framework_key,framework_assessment_id:assessment.framework_assessment_id,assessment_item_id:'follow-up'};
+  records.tasks.push(task);
+  overlayApprovedClientAssessments(view,records);
+  expect(view.ita[key][0].act).toBe('action-source');
+  for (const field of ['client_id','framework_key','framework_assessment_id','assessment_item_id']) {
+    const savedValue=task[field];
+    task[field]='other-scope';
+    overlayApprovedClientAssessments(view,records);
+    expect(view.ita[key][0].act).toBeUndefined();
+    task[field]=savedValue;
+  }
+  assessment.items_to_address[0]={...assessment.items_to_address[0],item_type:'gap',task_id:undefined,finding_id:'native-finding'};
+  const finding={finding_id:'native-finding',primary_task_id:'corrective-action',client_id:assessment.client_id,
+    framework_key:assessment.framework_key,framework_assessment_id:assessment.framework_assessment_id,assessment_item_id:'follow-up'};
+  const correctiveTask={task_id:'corrective-action',client_id:assessment.client_id,finding_id:finding.finding_id};
+  records.findings.push(finding);
+  records.tasks.push(correctiveTask);
+  overlayApprovedClientAssessments(view,records);
+  expect(view.ita[key][0].act).toBe('corrective-action');
+  finding.assessment_item_id='other-item';
+  overlayApprovedClientAssessments(view,records);
+  expect(view.ita[key][0].act).toBeUndefined();
+  finding.assessment_item_id='follow-up';
+  correctiveTask.finding_id='other-finding';
+  overlayApprovedClientAssessments(view,records);
+  expect(view.ita[key][0].act).toBeUndefined();
+});
+
+test('fresh Follow-up allocation advances past saved and removed native request identities',()=>{
+  const view=copy(scenario.source_state),records=freshApprovedDemo();
+  const assessment=records.framework_assessments.find(a=>a.client_id==='v3sample_brawndo'&&a.definition_id==='1.1');
+  view.itaId=16;
+  assessment.items_to_address=[
+    {item_id:'native-active',request_id:'approved_v3_item_ita17',state:'open',item_type:'confirmation',text:'Keep me'},
+    {item_id:'native-removed',request_id:'approved_v3_item_ita18',state:'removed',item_type:'gap',text:'Already removed'},
+  ];
+  overlayApprovedClientAssessments(view,records);
+  expect(view.itaId).toBe(18);
+  expect(view.ita['brawndo|cis:8.1|1.1'].map(item=>item.id)).toEqual(['ita17']);
+});
+
 test('new native client identities and reordered system/contact rows survive the round trip',()=>{
   const view=copy(scenario.source_state);
   const key='new-source-client',cid='native-client-117';
