@@ -61,12 +61,23 @@ module.exports = async function verifySignedInVisuals({page, route, settle, evid
   await capture('reviews');
 
   await route('client-brawndo-item-1.1');
-  await workspace.getByRole('tab', {name:'Tools & records',exact:true}).waitFor();
-  await workspace.getByRole('tab', {name:'Follow-up',exact:true}).click();
+  await workspace.getByRole('tab', {name:'Linked records',exact:true}).waitFor();
+  await workspace.getByRole('tab', {name:'Implementation work',exact:true}).click();
   await settle();
-  await workspace.getByRole('heading', {name:'Open follow-up',exact:true}).waitFor();
-  await workspace.getByRole('heading', {name:'Completed',exact:true}).waitFor();
+  const work = workspace.getByRole('tabpanel');
+  const views = work.getByRole('group', {name:'Implementation work view',exact:true});
+  const open = views.locator('[data-gn-work-view="open"]');
+  const completed = views.locator('[data-gn-work-view="completed"]');
+  assert.equal(await open.getAttribute('aria-pressed'),'true');
+  await work.getByRole('button', {name:'Add follow-up',exact:true}).waitFor();
   await capture('assessment-follow-up');
+  await completed.click();
+  await settle();
+  assert.equal(await completed.getAttribute('aria-pressed'),'true');
+  assert.equal(await open.getAttribute('aria-pressed'),'false');
+  assert.equal(await work.getByRole('button', {name:'Add follow-up',exact:true}).count(),0);
+  await work.locator('.gn-workbench-stack, .empty').first().waitFor();
+  await capture('assessment-completed-work');
 
   await route('client-cyberdyne-program');
   await workspace.getByRole('tab', {name:'Assessment and Remediation Workbook',exact:true}).click();

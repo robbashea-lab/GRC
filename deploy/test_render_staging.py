@@ -101,7 +101,7 @@ class HostingTests(unittest.TestCase):
         source = SIGNED_IN_SOURCE_PATH.read_bytes()
         self.assertEqual(hashlib.sha256(source).hexdigest(), SIGNED_IN_SOURCE_SHA256)
         self.assertEqual(SIGNED_IN_SOURCE_SHA256,
-            'e25b66ba653fbca7a8f36a34b0c37798122daf9b193cb02b191eae7cfb90b653')
+            '49849b7200f5c2bc05c8be8ada76bb0583eb284405328911b3c1c3743a56fc34')
         expected = native_document(source)
         styles = re.compile(rb'<style(?: [^>\n]*)?>.*?</style>', re.DOTALL)
         for method in (self.client.get, self.client.head):
