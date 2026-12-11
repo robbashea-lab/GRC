@@ -21,7 +21,7 @@ const selectedCase=process.env.APPROVED_QA_CASE;
 const traceDirectory=process.env.APPROVED_QA_TRACE_DIR;
 const fast=process.env.APPROVED_QA_FAST==='1';
 if(fast) {
-  assert.equal(receipt.source,'e25b66ba653fbca7a8f36a34b0c37798122daf9b193cb02b191eae7cfb90b653',
+  assert.equal(receipt.source,'49849b7200f5c2bc05c8be8ada76bb0583eb284405328911b3c1c3743a56fc34',
     'The signed-in source must match the latest approved HTML bytes.');
   assert.equal(receipt.publicDemo,'5bb03e1219276a01459f2a44be6da44dce71271feb8a17c15a2083e6db397db9',
     'The public Demo keeps its separate pinned source.');

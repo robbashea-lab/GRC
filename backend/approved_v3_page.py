@@ -5,8 +5,8 @@ from approved_v3_presentation import SIGNED_IN_SOURCE_SHA256
 
 
 NATIVE_ROUTING = (
-    (b'if (MWF.guardRoute()) return;\n  var [h,query]',
-     b'if (MWF.guardRoute()) return;\n  resolveSavedFrameworkRoute();\n  var [h,query]'),
+    (b'if (MWF.guardRoute()) return;\n  const previousClient',
+     b'if (MWF.guardRoute()) return;\n  resolveSavedFrameworkRoute();\n  const previousClient'),
     (b'window.addEventListener("hashchange", route);',
      b'window.addEventListener("hashchange", function(){route();});'),
     (b'location.hash = "portfolio";',
@@ -433,60 +433,23 @@ window.GoverNaraNativePage=(function(){
     APPROVED_REPORTS_DATA.asOf=auditShowDate(cutoff);
     return {...result,periodStart:isoDate(year),periodEnd:end,periodText:auditPeriod({start:isoDate(year),end:end})};
   };
-  var sourceReportsChecks=approvedReportsLiveChecks;
-  approvedReportsLiveChecks=function(client,descriptor,config,state){
-    var checks=sourceReportsChecks(client,descriptor,config,state);
-    if(!callbacks?.reportEvidence)return checks;
-    var evidence=checks.find(check=>check.key==='ev-copies');
-    if(!evidence)return checks;
-    var records=new Map();
-    for(var row of callbacks.reportEvidence(client.id,descriptor?.key)){
-      if(!records.has(row.evidence_id))records.set(row.evidence_id,row);
-    }
-    evidence.items=Array.from(records.values(),row=>({id:row.evidence_id,label:row.filename,
-      detail:row.file_available===false?'Reference without a stored copy':row.evidence_type||'Stored evidence',
-      actions:['Attach copy','Reference only']}));
-    evidence.status=evidence.items.length?'attention':'ready';
-    evidence.summary=evidence.items.length+' evidence references are recorded for this framework. Select shareable copies or mark a file Reference only.';
-    state.readinessItems.set(evidence.key,evidence.items);
-    var separate=checks.find(check=>check.key==='sep');
-    if(separate){
-      var requests=reportSeparateRequests({...config,checks},state);
-      separate.items=requests.map((request,index)=>({id:String(index+1),label:request.item,detail:request.why}));
-      separate.summary=requests.length+' selected items are listed for separate delivery in Start here.';
-    }
-    return checks;
-  };
-  // Use the controls and selected scope from the approved Reports page. The
-  // signed-in download adapter resolves their contents against saved records.
-  if(typeof approvedReportsOpenDetails==='function')approvedReportsOpenDetails=function(client){
-    var context=approvedReportsContext(client);
-    return approvedReportsDownload('details',context.client,context.state);
-  };
-  approvedReportsDownload=async function(kind,config,state,index,format){
+  // The native report downloader supports the existing Executive PDF contract.
+  // Team reports, Word, and exact historical quarters need native formats.
+  approvedReportsDownload=async function(config,state,format){
     if(!callbacks?.downloadReport){originalToast('Wait for the saved workspace to load.');return null;}
-    var file=config.singles?.[index]?.file;
-    var savedFormat={exec:'pdf',prep:'csv',zip:'zip',single:file?.split('.').pop()?.toLowerCase()}[kind];
-    if(format&&savedFormat&&format!==savedFormat){
-      originalToast('Choose '+savedFormat.toUpperCase()+' to download this report from saved staging records.');
+    var draft=internalReportDraft(state),cid=config.id,program=config.workspaceKey;
+    if(format!=='pdf'||draft.profile!=='executive'||!['90','q','12','ytd'].includes(draft.period)){
+      originalToast('This report format or period is unavailable in the signed-in workspace. Choose Executive Summary PDF and a supported rolling period, or open Existing records for saved reports.');
       return null;
     }
-    var cid=config.workspaceClientId,program=config.workspaceKey;
-    var ui=approvedReportsUI.get(cid),tab=ui?.tab,selected=ui?.active;
-    function choices(){return JSON.stringify([state.periodStart,state.periodEnd,state.opts,state.auditor,state.exec,state.dec,state.checkDec]);}
-    var choiceStamp=choices(),attached=state.attached.map(a=>a.file);
-    function stillSelected(){return S.route==='client'&&S.sub==='reports'&&S.clientId===cid&&ui?.tab===tab&&ui?.active===selected&&
-      ui?.states.get(selected)===state&&choices()===choiceStamp&&state.attached.length===attached.length&&state.attached.every((a,i)=>a.file===attached[i]);}
-    var decisions=[];
-    for(var check of config.checks||[]){
-      var entries=[{key:check.key,label:check.title,decision:state.checkDec[check.key]}];
-      for(var item of check.items||[])entries.push({key:check.key+'|'+item.id,label:item.label,decision:state.dec[check.key+'|'+item.id]});
-      for(var entry of entries)if(entry.decision)decisions.push({group:check.key,key:entry.key,label:entry.label,status:entry.decision.status,text:entry.decision.text||''});
-    }
-    var request={kind:kind,sourceId:cid,program:program,path:kind==='single'?config.singles?.[index]?.path:null,
-      start:state.periodStart,end:state.periodEnd,options:{...state.opts},auditor:state.auditor,decisions:decisions,
-      attachments:state.attached.map(a=>({key:a.key||a.check,file:a.file})),
-      executive:{...state.exec,sections:{...state.exec.sections}}};
+    var ui=approvedReportsUI.get(cid),selected=ui?.active;
+    var choiceStamp=JSON.stringify(draft);
+    function stillSelected(){return S.route==='client'&&S.sub==='reports'&&S.clientId===cid&&
+      ui?.active===selected&&ui?.states.get(selected)===state&&JSON.stringify(internalReportDraft(state))===choiceStamp;}
+    var person=(config.contacts||[]).find(function(row){return row.name===draft.recipients.executive;});
+    var request={kind:'exec',sourceId:cid,program:program,executive:{
+      period:draft.period,forWho:person?.name||byId(cid).name,note:draft.notes.executive||'',
+      sections:{work:true,attention:true,upcoming:true,risks:true,...draft.selections.executive}}};
     try{
       var result=await callbacks.downloadReport(request,stillSelected);
       if(!result?.workbench)return result;
@@ -603,49 +566,12 @@ window.GoverNaraNativePage=(function(){
     if(CL[cid]&&CL[cid].nativeSourceIdentities)return;
     return sourceContactAccess(cid);
   };
-  var sourceEvidenceRows=evRows,sourceEvidenceFolder=evInFolder;
+  var sourceEvidenceRows=evRows;
   evRows=function(c){
     var rows=sourceEvidenceRows(c),folders=EVID[c.id].nativeFoldersByEvidenceId;
     if(folders)rows.forEach(function(row){row.nativeAreas=folders[row.id]||[];});
     return rows;
   };
-  evInFolder=function(row,folder){
-    return row.nativeAreas?row.nativeAreas.includes(folder==='Needs classification'?'Unassigned':folder):sourceEvidenceFolder(row,folder);
-  };
-  var sourceRenderEvidence=renderEvidence;
-  renderEvidence=function(){
-    var c=byId(S.clientId),library=EVID[c.id];
-    if(library.nativeSummary)Object.assign(library,library.nativeSummaryByProgram[c.activeProg]||library.nativeSummary);
-    sourceRenderEvidence();
-    if(library.recentSince){
-      var parts=library.recentSince.split('-').map(Number),since=new Date(parts[0],parts[1]-1,parts[2]);
-      document.querySelectorAll('#v-client .kpi-cap,#v-client .kc').forEach(function(node){
-        if(node.textContent==='Uploaded since Aug 19'){
-          var caption='Uploaded since '+since.toLocaleDateString('en-US',{month:'short',day:'numeric'});
-          node.textContent=caption;
-          var card=node.closest('.kchip');if(card)card.title=card.title.replace('Uploaded since Aug 19',caption);
-        }
-      });
-    }
-  };
-  var sourceEvidenceZipDialog=evZipDlg;
-  evZipDlg=function(c,folder){
-    if(!callbacks||!callbacks.downloadEvidenceArchive)return sourceEvidenceZipDialog(c,folder);
-    openDlg('Download '+(folder==='__all'?'all evidence':'“'+folder+'”'),c.name,
-      '<p style="margin:0 0 10px;line-height:1.6">Download the current stored files as a ZIP with their index. Reference-only records have no file contents and remain available in the Library.</p>',
-      '<button class="ghost" type="button" data-action="dlg-close">Cancel</button><button class="cta" type="button" data-action="ev-zip-go" data-val="'+esc(folder)+'">Download ZIP</button>');
-  };
-  window.addEventListener('click',function(event){
-    var button=event.target.closest&&event.target.closest('[data-action="ev-zip-go"]');
-    if(!button||!callbacks||!callbacks.downloadEvidenceArchive)return;
-    event.preventDefault();event.stopImmediatePropagation();
-    if(button.disabled||callbacks.busy&&callbacks.busy())return;button.disabled=true;
-    var cid=S.clientId,folder=button.dataset.val;
-    Promise.resolve().then(function(){return callbacks.downloadEvidenceArchive(cid,folder);})
-      .then(function(result){if(cid!==S.clientId)return;if(button.isConnected)originalCloseDialog();originalToast(result.message);})
-      .catch(function(error){if(cid===S.clientId&&button.isConnected)originalToast(error.message||'The evidence archive could not be downloaded.');})
-      .finally(function(){button.disabled=false;});
-  },true);
   var sourceCompletionPolicy=gateCompletionPolicy;
   gateCompletionPolicy=function(cid,r,details){
     var attachments=(details.evidence||[]).filter(function(f){return f.fileAvailable===true&&!!f.nativeId;});
@@ -663,8 +589,6 @@ window.GoverNaraNativePage=(function(){
   document.addEventListener('change',function(event){
     if(callbacks&&event.target.id==='rck-occ')connectedPersist();
   });
-  var sourceEvidenceFields=evFields;
-  evFields=function(){return [{id:'nativeEvidenceFile',label:'Select file',type:'file',req:true}].concat(sourceEvidenceFields());};
   document.addEventListener('change',function(event){
     if(event.target.id!=='f-nativeEvidenceFile')return;
     var name=document.getElementById('f-name'),file=event.target.files&&event.target.files[0];
@@ -1055,7 +979,19 @@ p16Initialize();
         script_start + NATIVE_PRESENTATION_ACTIONS.encode())
     for original, native in NATIVE_ROUTING:
         normalized = replace_once(normalized, original, native)
-    marker = b'assessmentStageFollowUpSync();\nroute();\n})();'
+    marker = (
+        b'assessmentStageFollowUpSync();\n'
+        b'var gnPolicyCyclesChanged=false;\n'
+        b'CLIENTS.forEach(client=>{\n'
+        b'  if (gnEnsurePolicyCycles(client)) { gnPolicyCyclesChanged=true; connectedProject(client.id,true); }\n'
+        b'});\n'
+        b'if (gnPolicyCyclesChanged) connectedPersist();\n'
+        b'const demoPoamActionsSeeded = seedDemoCmmcPoamActions();\n'
+        b'gnDemoWorkweekReady = true;\n'
+        b'if (gnNormalizeDemoWorkweek() || demoPoamActionsSeeded) connectedPersist();\n'
+        b'route();\n'
+        b'})();'
+    )
     native_start = r"""
 assessmentFollowUpDraft=function(client,item,draft){return draft;};
 cmmcScheduleRequirementReview=function(client,item){
@@ -1097,6 +1033,34 @@ assessmentAddFollowUpSave=function(client,item,values){
   if(!result.ok)return result.error;
   S.itemDraft=null;S.itemTab='cmmc-follow-up';
   return '';
+};
+// Do not commit standalone-only state into the native workspace or its drafts.
+gnEnsurePolicyCycles=function(){return false;};
+internalReportFinalizedSnapshot=function(client,program,period,{save=false}={}){
+  if(save)throw Error('Quarter-end finalization is unavailable in this signed-in Reports view.');
+  return null;
+};
+dualIssueTicket=function(){throw Error('Simulated ConnectWise tickets are only available in the standalone mockup.');};
+dualCompleteOccurrence=function(){throw Error('This signed-in workspace cannot save separate framework outcomes and workpapers yet. The occurrence is still open.');};
+dualOpenReviewCompletion=function(){return toast('This signed-in workspace cannot save separate framework outcomes and workpapers yet.');};
+dualCreateCorrection=function(){throw Error('Use the saved Finding workflow for the affected framework. Shared finding links are not saved by this view.');};
+gnDualOpenOnboarding=function(){return toast('This signed-in workspace cannot save the scoped ISO and SOC shared-review plan yet. You can continue onboarding with separate reviews.');};
+var sourceMultiOnbDialog=gnMultiOnbDialog;
+gnMultiOnbDialog=function(client,key,single){
+  if(!single)return toast('This signed-in workspace cannot save a scoped shared-review plan yet. You can continue with separate reviews.');
+  return sourceMultiOnbDialog(client,key,single);
+};
+var sourceRecordEvidenceReference=gnRecordEvidenceReference;
+gnRecordEvidenceReference=function(values){
+  if(String(values.referenceUrl||'').trim()||String(values.storageLocation||'').trim())
+    throw Error('Evidence links and storage descriptions cannot be saved in this signed-in view yet.');
+  var file=document.getElementById('f-nativeEvidenceFile')?.files?.[0];
+  if(file&&file.name===values.name)return values;
+  return sourceRecordEvidenceReference(values);
+};
+var sourceEvidenceHasReference=gnEvidenceHasReference;
+gnEvidenceHasReference=function(file){
+  return sourceEvidenceHasReference(file)||Boolean(file?.nativeId&&file.fileAvailable===true);
 };
 var signedInPoamCloseDialog=cmmcPoamCloseDialog,signedInPoamSaveAction=cmmcPoamSaveAction;
 cmmcPoamCloseDialog=function(client,program,row){
