@@ -60,6 +60,21 @@ module.exports = async function verifySignedInVisuals({page, route, settle, evid
   await workspace.locator('.gn-review-row').first().waitFor();
   await capture('reviews');
 
+  async function checkReportScope(clientRoute, clientName, framework) {
+    await route(clientRoute);
+    await workspace.getByRole('heading', {name:'Program Reports',exact:true}).waitFor();
+    await workspace.getByRole('heading', {name:'Configure report',exact:true}).waitFor();
+    const cover = workspace.locator('#rp-internal-preview .rp-internal-cover');
+    await cover.waitFor();
+    const text = await cover.innerText();
+    assert.ok(text.includes(clientName), 'The report must display its saved client.');
+    assert.match(text, framework, 'The report must display its selected framework.');
+  }
+  await checkReportScope('client-brawndo-reports', 'Brawndo', /CIS IG1/);
+  await capture('brawndo-reports');
+  await checkReportScope('client-cyberdyne-reports', 'Cyberdyne Systems', /CMMC (?:L|Level )2/);
+  await capture('cyberdyne-reports');
+
   await route('client-brawndo-item-1.1');
   await workspace.getByRole('tab', {name:'Linked records',exact:true}).waitFor();
   await workspace.getByRole('tab', {name:'Implementation work',exact:true}).click();
