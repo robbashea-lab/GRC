@@ -669,8 +669,13 @@ window.GoverNaraNativePage=(function(){
       if(kind&&select){choose();kind.addEventListener('change',choose);}
       return result;
     }
-    if(title==='Add evidence'&&!fields.some(function(f){return f.id==='nativeEvidenceFile';}))
-      fields=[{id:'nativeEvidenceFile',label:'Select file',type:'file',req:true}].concat(fields);
+    var attachment=title==='Attach evidence'||title==='Add evidence'||title==='Add evidence reference'||
+      title.indexOf('Add evidence reference · ')===0;
+    if(attachment&&!fields.some(function(f){return f.id==='nativeEvidenceFile';})){
+      fields=[{id:'nativeEvidenceFile',label:'Select file',type:'file',req:true}].concat(fields
+        .filter(function(f){return !['referenceUrl','storageLocation'].includes(f.id);})
+        .map(function(f){return f.id==='name'?{...f,label:'File name',req:true,readOnly:true}:f;}));
+    }
     if(!completionForm||!completionForm.nativeSpecialist||!fields.some(function(f){return f.id==='outcome';}))
       return sourceFormFields.call(this,title,desc,fields,saveLabel,save,options);
     var extra=[{id:'tested_scope',label:'Scope examined',type:'textarea',disclosure:'Scope examined'},
@@ -1054,8 +1059,13 @@ var sourceRecordEvidenceReference=gnRecordEvidenceReference;
 gnRecordEvidenceReference=function(values){
   if(String(values.referenceUrl||'').trim()||String(values.storageLocation||'').trim())
     throw Error('Evidence links and storage descriptions cannot be saved in this signed-in view yet.');
-  var file=document.getElementById('f-nativeEvidenceFile')?.files?.[0];
-  if(file&&file.name===values.name)return values;
+  var file=values.nativeEvidenceFile;
+  if(file&&file.name===values.name){
+    if(/[\r\n^]/.test(values.name)||/[\r\n^]/.test(values.period||''))
+      throw Error('Use an evidence name and period without line breaks or ^ characters.');
+    var {nativeEvidenceFile,...metadata}=values;
+    return metadata;
+  }
   return sourceRecordEvidenceReference(values);
 };
 var sourceEvidenceHasReference=gnEvidenceHasReference;

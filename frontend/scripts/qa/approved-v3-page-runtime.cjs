@@ -209,7 +209,43 @@ async function checkFrameworkNavigation() {
   }
 }
 
-Promise.allSettled([check(), checkPortfolioEntry(), checkFrameworkNavigation()]).then(results => {
+async function checkEvidenceAttachment() {
+  const evidence = open('/clients#client-brawndo-reviews');
+  try {
+    const browser = evidence.window;
+    const {document, GoverNaraNativePage:page} = browser;
+    const state = page.snapshot();
+    const review = state.work.brawndo.revs.find(row => !row.doneFlag);
+    const saved = [];
+    page.configure({busy:()=>false,command:()=>{},persist:next=>{saved.push(next);return true;}});
+    page.apply(state);
+    page.actor({user_id:'evidence-qa',name:'Evidence QA',email:'qa@example.test',role:'super_admin'},['brawndo']);
+    document.querySelector('[data-action="open-rev"][data-id="'+review.id+'"]').click();
+    document.querySelector('#drawer [data-action="dr-tab"][data-val="evidence"]').click();
+    document.querySelector('#drawer [data-action="rev-ev"]').click();
+    const input = document.getElementById('f-nativeEvidenceFile');
+    assert.equal(input?.type,'file','The native evidence form must offer a real file selector');
+    assert.equal(document.querySelector('#f-referenceUrl, #f-storageLocation'),null);
+    saved.length=0;
+    document.querySelector('#dlg [data-action="dlg-run"]').click();
+    assert.match(document.getElementById('fdlg-err').textContent,/Select file/);
+    assert.equal(saved.length,0,'An attachment with no file must not leave the form');
+    const file = new browser.File(['disposable proof'],'review-proof.txt',{type:'text/plain'});
+    Object.defineProperty(input,'files',{value:[file]});
+    input.dispatchEvent(new browser.Event('change',{bubbles:true}));
+    assert.equal(document.getElementById('f-name').value,file.name);
+    assert.equal(document.getElementById('f-name').readOnly,true);
+    saved.length=0;
+    document.querySelector('#dlg [data-action="dlg-run"]').click();
+    assert.ok(saved.some(next=>next.files.some(row=>row.clientId==='brawndo' && row.kind==='Review' &&
+      row.recordId===review.id && row.occurrenceId===review.occurrenceId && row.name===file.name)),
+      'The actual signed-in form must submit the new evidence for the exact review occurrence');
+  } finally {
+    evidence.window.close();
+  }
+}
+
+Promise.allSettled([check(), checkPortfolioEntry(), checkFrameworkNavigation(), checkEvidenceAttachment()]).then(results => {
   for (const result of results) if (result.status === 'rejected') {
     console.error(result.reason);
     process.exitCode = 1;
