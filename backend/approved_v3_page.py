@@ -430,7 +430,6 @@ window.GoverNaraNativePage=(function(){
     var part=type=>parts.find(p=>p.type===type).value;
     var cutoff=[part('year'),part('month'),part('day')].join('-'),end=cutoff<isoDate(TODAY)?cutoff:isoDate(TODAY);
     var year=fromIso(end);year.setFullYear(year.getFullYear()-1);
-    APPROVED_REPORTS_DATA.asOf=auditShowDate(cutoff);
     return {...result,periodStart:isoDate(year),periodEnd:end,periodText:auditPeriod({start:isoDate(year),end:end})};
   };
   // The native report downloader supports the existing Executive PDF contract.
